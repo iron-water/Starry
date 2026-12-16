@@ -1,0 +1,120 @@
+{
+  "@@locale": "zh",
+  "appName": "Starry",
+  "settings": "设置",
+  "appearance": "外观",
+  "themeSystem": "跟随系统",
+  "themeLight": "浅色",
+  "themeDark": "深色",
+  "reduceMotion": "减少动态效果",
+  "vault": "开放笔记目录",
+  "vaultLocation": "笔记目录路径",
+  "vaultHint": "包含 SGline 开放笔记（note.md 文件夹）的目录路径",
+  "changeVault": "设置笔记目录",
+  "vaultSaved": "已更新笔记目录",
+  "vaultReset": "恢复默认 Starry 目录",
+  "notesTitle": "笔记列表",
+  "noNotesTitle": "当前目录下暂无开放笔记",
+  "noNotesBody": "可以在设置中指定 SGline 笔记库目录，或直接浏览内置数学知识星图。",
+  "refreshNotes": "重新扫描目录",
+  "buildAllNotes": "从全部笔记构建星图",
+  "linkConcepts": "关联概念",
+  "open": "查看",
+  "save": "保存",
+  "cancel": "取消",
+  "done": "完成",
+  "close": "关闭",
+  "loading": "载入中…",
+  "knowledgeTitle": "知识图谱",
+  "searchConcepts": "搜索概念",
+  "noConceptsFound": "没有匹配的概念",
+  "openGraph": "打开星图",
+  "graphTitle": "Starry 知识星图",
+  "backlinks": "提及它的笔记",
+  "noBacklinks": "还没有笔记链接到这个概念",
+  "prerequisites": "前置",
+  "successors": "后续",
+  "related": "相关",
+  "definitionLabel": "定义",
+  "propositionLabel": "命题",
+  "conceptsLinked": "已关联 {count} 个概念",
+  "@conceptsLinked": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "addConcept": "添加概念",
+  "conceptName": "名称（如：群、拉格朗日定理）",
+  "conceptSummary": "一句话解释（可选）",
+  "conceptFormal": "严格陈述（命题必填）",
+  "conceptExplanation": "关系解释（连接时必填）",
+  "conceptAssumptions": "条件（命题必填，每行一条）",
+  "conceptConclusions": "结论（命题必填，每行一条）",
+  "conceptAliases": "别名（每行一条，可选）",
+  "addConceptConnectTo": "连接到「{name}」",
+  "@addConceptConnectTo": {
+    "placeholders": {
+      "name": { "type": "String" }
+    }
+  },
+  "edgeDirection": "关系方向",
+  "edgeToFocus": "新概念 → 当前概念（新概念更基础）",
+  "edgeFromFocus": "当前概念 → 新概念（新概念更高级）",
+  "edgeRelated": "相互关联（~）",
+  "edgeNone": "暂不连接",
+  "edgeDefaultNote": "定义↔命题、同类型默认关联（~）；选「→」才建立依赖",
+  "conceptSaved": "已添加「{name}」",
+  "@conceptSaved": {
+    "placeholders": {
+      "name": { "type": "String" }
+    }
+  },
+  "conceptDuplicate": "已有同名概念，已复用现有节点",
+  "conceptError": "添加失败：{message}",
+  "@conceptError": {
+    "placeholders": {
+      "message": { "type": "String" }
+    }
+  },
+  "knowledgeUnavailable": "知识图谱不可用。{message}",
+  "@knowledgeUnavailable": {
+    "placeholders": {
+      "message": { "type": "String" }
+    }
+  },
+  "studyBuildGraph": "从笔记构建星图",
+  "studyBuildNothing": "已是最新：{nodes} 个节点、{edges} 条边，本次没有新增。",
+  "@studyBuildNothing": {
+    "placeholders": {
+      "nodes": { "type": "int" },
+      "edges": { "type": "int" }
+    }
+  },
+  "studyBuildDone": "新增 {nodes} 个概念、{edges} 条关系；复用 {reused} 个，跳过 {skipped} 条重复。",
+  "@studyBuildDone": {
+    "placeholders": {
+      "nodes": { "type": "int" },
+      "edges": { "type": "int" },
+      "reused": { "type": "int" },
+      "skipped": { "type": "int" }
+    }
+  },
+  "studyBuildFailed": "构图失败：{message}",
+  "@studyBuildFailed": {
+    "placeholders": {
+      "message": { "type": "String" }
+    }
+  },
+  "graphNeighborhood": "邻域",
+  "graphMap": "全图",
+  "graphMapHint": "拖拽平移，双指缩放，点概念可聚焦。",
+  "graphZoomIn": "放大",
+  "graphZoomOut": "缩小",
+  "graphCenterOnFocus": "居中到当前概念",
+  "studyRefsTitle": "你在这些地方学过它",
+  "studyRefsEmpty": "还没有标记段落讲到这个概念。",
+  "perfTitle": "图形性能",
+  "perfRun": "运行基准测试",
+  "perfRunning": "测量中",
+  "perfIntro": "对 200 / 500 / 1000 节点各跑三次，报告构建、布局与帧耗时。"
+}

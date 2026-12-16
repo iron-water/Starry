@@ -1,0 +1,120 @@
+{
+  "@@locale": "en",
+  "appName": "Starry",
+  "settings": "Settings",
+  "appearance": "Appearance",
+  "themeSystem": "Follow system",
+  "themeLight": "Light",
+  "themeDark": "Dark",
+  "reduceMotion": "Reduce motion",
+  "vault": "Open-note vault",
+  "vaultLocation": "Vault folder",
+  "vaultHint": "Folder containing SGline open notes (note.md directories)",
+  "changeVault": "Set vault path",
+  "vaultSaved": "Vault path updated",
+  "vaultReset": "Use default Starry folder",
+  "notesTitle": "Vault notes",
+  "noNotesTitle": "No open notes in this vault",
+  "noNotesBody": "Point Starry to an SGline note vault folder, or browse the built-in concept graph.",
+  "refreshNotes": "Rescan vault",
+  "buildAllNotes": "Build graph from all notes",
+  "linkConcepts": "Link concepts",
+  "open": "Open",
+  "save": "Save",
+  "cancel": "Cancel",
+  "done": "Done",
+  "close": "Close",
+  "loading": "Loading…",
+  "knowledgeTitle": "Knowledge",
+  "searchConcepts": "Search concepts",
+  "noConceptsFound": "No matching concepts",
+  "openGraph": "Open graph",
+  "graphTitle": "Starry Knowledge Graph",
+  "backlinks": "Notes mentioning this",
+  "noBacklinks": "No notes link to this concept yet",
+  "prerequisites": "Prerequisites",
+  "successors": "Leads to",
+  "related": "Related",
+  "definitionLabel": "Definition",
+  "propositionLabel": "Proposition",
+  "conceptsLinked": "{count} concept(s) linked",
+  "@conceptsLinked": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "addConcept": "Add concept",
+  "conceptName": "Name (e.g. Group, Lagrange's theorem)",
+  "conceptSummary": "One-line summary (optional)",
+  "conceptFormal": "Formal statement (required for propositions)",
+  "conceptExplanation": "Why this relation holds (required when linking)",
+  "conceptAssumptions": "Assumptions (required for propositions, one per line)",
+  "conceptConclusions": "Conclusions (required for propositions, one per line)",
+  "conceptAliases": "Aliases (one per line, optional)",
+  "addConceptConnectTo": "Connect to \"{name}\"",
+  "@addConceptConnectTo": {
+    "placeholders": {
+      "name": { "type": "String" }
+    }
+  },
+  "edgeDirection": "Relation",
+  "edgeToFocus": "New concept → focus (new is more basic)",
+  "edgeFromFocus": "Focus → new concept (new is more advanced)",
+  "edgeRelated": "Related (~)",
+  "edgeNone": "No link for now",
+  "edgeDefaultNote": "Definition↔proposition and same-type pairs default to related (~); choose an arrow to create a dependency",
+  "conceptSaved": "Added \"{name}\"",
+  "@conceptSaved": {
+    "placeholders": {
+      "name": { "type": "String" }
+    }
+  },
+  "conceptDuplicate": "A concept with this name already exists; reused it",
+  "conceptError": "Could not add: {message}",
+  "@conceptError": {
+    "placeholders": {
+      "message": { "type": "String" }
+    }
+  },
+  "knowledgeUnavailable": "Knowledge graph unavailable. {message}",
+  "@knowledgeUnavailable": {
+    "placeholders": {
+      "message": { "type": "String" }
+    }
+  },
+  "studyBuildGraph": "Build graph from notes",
+  "studyBuildNothing": "Already up to date: {nodes} nodes, {edges} edges, nothing added.",
+  "@studyBuildNothing": {
+    "placeholders": {
+      "nodes": { "type": "int" },
+      "edges": { "type": "int" }
+    }
+  },
+  "studyBuildDone": "Added {nodes} concept(s) and {edges} relation(s); reused {reused}, skipped {skipped} duplicates.",
+  "@studyBuildDone": {
+    "placeholders": {
+      "nodes": { "type": "int" },
+      "edges": { "type": "int" },
+      "reused": { "type": "int" },
+      "skipped": { "type": "int" }
+    }
+  },
+  "studyBuildFailed": "Could not build the graph: {message}",
+  "@studyBuildFailed": {
+    "placeholders": {
+      "message": { "type": "String" }
+    }
+  },
+  "graphNeighborhood": "Neighbourhood",
+  "graphMap": "Whole map",
+  "graphMapHint": "Drag to pan, pinch to zoom, tap a concept to focus it.",
+  "graphZoomIn": "Zoom in",
+  "graphZoomOut": "Zoom out",
+  "graphCenterOnFocus": "Center on the focused concept",
+  "studyRefsTitle": "Where you studied this",
+  "studyRefsEmpty": "No tagged note paragraph covers this concept yet.",
+  "perfTitle": "Graph performance",
+  "perfRun": "Run the benchmark",
+  "perfRunning": "Measuring",
+  "perfIntro": "Runs 200 / 500 / 1000-node graphs three times each and reports build, layout and frame times."
+}

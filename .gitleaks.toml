@@ -1,0 +1,4 @@
+title = "Starry privacy guard gitleaks config"
+
+[extend]
+useDefault = true

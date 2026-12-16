@@ -1,0 +1,14 @@
+name: starry_domain
+description: >-
+  Pure-Dart mathematical knowledge graph domain for Starry: immutable node/edge
+  model, indexed graph store, traversal, normalization, validation, transactional
+  merge, seed parsing and versioned snapshots. No Flutter, no plugins.
+version: 0.1.0
+publish_to: 'none'
+
+environment:
+  sdk: ^3.13.0
+
+dev_dependencies:
+  test: ^1.31.0
+  lints: ^6.0.0
