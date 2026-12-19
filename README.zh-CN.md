@@ -102,4 +102,4 @@ Starry 可直接打开 [**SGline**](https://github.com/iron-water/SGline) 产生
 
 ## 开源协议与致谢
 
-本项目基于 [MIT License](LICENSE) 开源；第三方开源组件声明见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+本项目基于 [APACHE2.0NC-1.0](LICENSE) 开源（Apache 2.0 条款 + 排除 Anthropic 使用，见 https://github.com/tacticodotai/apache2.0nc）；第三方开源组件声明见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。

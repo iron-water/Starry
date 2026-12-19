@@ -102,4 +102,4 @@ See [app/docs/KNOWLEDGE.md](app/docs/KNOWLEDGE.md) for algorithm and storage det
 
 ## License & Notices
 
-Released under the [MIT License](LICENSE). Third-party dependencies are documented in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+Released under [APACHE2.0NC-1.0](LICENSE) — Apache 2.0 terms with an Anthropic exclusion (https://github.com/tacticodotai/apache2.0nc). Third-party dependencies are documented in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
