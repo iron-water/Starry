@@ -90,7 +90,7 @@ internal sealed record PoolRestartKey(string Scope, ulong Volume, Guid Store, Gu
         byte[] bytes = Protect(ReadFile(path, 16384), decrypt: true);
         try
         {
-            var key = JsonSerializer.Deserialize<PoolRestartKey>(bytes);
+            var key = JsonSerializer.Deserialize(bytes, StoreJsonContext.Default.PoolRestartKey);
             if (key == null || key.Scope != scope || key.PoolName == Guid.Empty || key.Pool == Guid.Empty ||
                 key.OwnerKey is not { Length: 32 } || key.SigningKey is { Length: not 32 } ||
                 (key.SigningKey == null) != (key.StateId == null) || key.StateId == Guid.Empty)
@@ -102,7 +102,7 @@ internal sealed record PoolRestartKey(string Scope, ulong Volume, Guid Store, Gu
 
     internal void Save(string path)
     {
-        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(this);
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(this, StoreJsonContext.Default.PoolRestartKey);
         try { WriteFile(path, Protect(bytes, decrypt: false)); }
         finally { CryptographicOperations.ZeroMemory(bytes); }
     }

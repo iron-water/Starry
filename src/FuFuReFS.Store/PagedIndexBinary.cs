@@ -13,6 +13,7 @@ public sealed partial class SnapshotStore
         internal static ReadOnlySpan<byte> RootMagic => "FFPG\x03"u8;
         internal static ReadOnlySpan<byte> LeafMagic => "FFPL\x03"u8;
         internal static ReadOnlySpan<byte> DirsMagic => "FFPD\x03"u8;
+        internal static ReadOnlySpan<byte> ForkIdsMagic => "FFPI\x03"u8;
 
         internal static byte[] EncodeRoot(PageRoot root)
         {
@@ -38,6 +39,7 @@ public sealed partial class SnapshotStore
             if (tip.Fork?.Cursor != null) flags |= 16;
             if (tip.Fork?.ParentIds != null) flags |= 32;
             if (tip.Commit != null) flags |= 64;
+            if (root.ForkIdsLength > 0) flags |= 128;
             writer.WriteByte(flags);
             if (tip.RootId is { } rootId) writer.WriteGuid(rootId);
             if (tip.Cursor is { } cursor) WriteCursor(writer, cursor);
@@ -71,6 +73,11 @@ public sealed partial class SnapshotStore
             writer.WriteDigest(root.TreeHash);
             writer.WriteDigest(root.DirsDigest);
             writer.WriteInt32(root.DirsLength);
+            if (root.ForkIdsLength > 0)
+            {
+                writer.WriteDigest(root.ForkIdsDigest!);
+                writer.WriteInt32(root.ForkIdsLength);
+            }
             writer.WriteInt32(root.Pages.Length);
             previous = [];
             foreach (var fence in root.Pages)
@@ -131,7 +138,7 @@ public sealed partial class SnapshotStore
             for (int i = 1; i < chain.Length; i++)
                 chain[i] = new(new(reader.ReadGuid().ToString("N")), reader.ReadSpan(32).ToArray());
             byte flags = reader.ReadByte();
-            if ((flags & 128) != 0 || ((flags & 8) == 0 && (flags & 48) != 0))
+            if (((flags & 8) == 0 && (flags & 48) != 0) || (depth == 0 && (flags & 128) != 0))
                 throw new InvalidDataException("Invalid generation flags.");
             Guid? rootId = (flags & 2) != 0 ? reader.ReadGuid() : null;
             UsnCursor? cursor = (flags & 4) != 0 ? ReadCursor(ref reader) : null;
@@ -162,7 +169,10 @@ public sealed partial class SnapshotStore
                 parents, new DateTime(ticks, DateTimeKind.Utc), (flags & 1) != 0) { Fork = fork, Commit = commit };
             long count = reader.ReadInt64(), files = reader.ReadInt64(), bytes = reader.ReadInt64();
             string treeHash = reader.ReadDigest(), dirsDigest = reader.ReadDigest();
-            int dirsLength = reader.ReadInt32(), pageCount = reader.ReadInt32();
+            int dirsLength = reader.ReadInt32();
+            string? forkIdsDigest = (flags & 128) != 0 ? reader.ReadDigest() : null;
+            int forkIdsLength = (flags & 128) != 0 ? reader.ReadInt32() : 0;
+            int pageCount = reader.ReadInt32();
             if (pageCount < 0 || pageCount > reader.Remaining / 66) throw new InvalidDataException("Invalid page count.");
             var pages = new Fence[pageCount];
             prevLen = 0;
@@ -179,7 +189,10 @@ public sealed partial class SnapshotStore
                 pages[i] = new(last, hash, rows, owner, offset, length, updates);
             }
             reader.EnsureEnd();
-            return new(header, chain, count, files, bytes, treeHash, dirsDigest, rootOffset - dirsLength, dirsLength, pages);
+            long dirsOffset = rootOffset - dirsLength;
+            long forkIdsOffset = forkIdsLength > 0 ? dirsOffset - forkIdsLength : 0;
+            return new(header, chain, count, files, bytes, treeHash, dirsDigest, dirsOffset, dirsLength, pages,
+                forkIdsDigest, forkIdsOffset, forkIdsLength);
         }
         internal static byte[] EncodeLeaf(Item[] rows)
         {

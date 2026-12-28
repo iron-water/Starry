@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using FuFuReFS.Client;
 using FuFuReFS.Store;
@@ -6,6 +7,11 @@ using FuFuReFS.Store;
 [SupportedOSPlatform("windows")]
 internal static class DaemonChecks
 {
+    [DllImport("kernel32", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern nint CreateNamedPipeW(string name, uint mode, uint pipeMode, uint instances,
+        uint output, uint input, uint timeout, nint security);
+    [DllImport("kernel32", ExactSpelling = true)]
+    private static extern bool CloseHandle(nint handle);
     private static void Check(bool success, string message)
     {
         if (!success) throw new InvalidOperationException("Daemon test failed. " + message);
@@ -39,6 +45,11 @@ internal static class DaemonChecks
             using var client = new DaemonClient(name);
             using var other = new DaemonClient(name);
             Check(!client.Status().IsLocal && other.Stat("long")?.Length == data.Length, "two live clients");
+            // All daemon pipe instances are pre-allocated and held open; external CreateNamedPipeW must fail.
+            nint rogue = CreateNamedPipeW(@"\\.\pipe\" + name, 3 /* DUPLEX */, 8 /* REJECT_REMOTE */, 255, 4096, 4096, 0, 0);
+            int rogueErr = rogue == -1 ? Marshal.GetLastPInvokeError() : 0;
+            if (rogue != -1) CloseHandle(rogue);
+            Check(rogue == -1 && rogueErr is 5 or 231, $"external CreateNamedPipeW rejected (err={rogueErr})");
             var batch = client.ReadFiles(["short", "long", "short"]);
             Check(batch.Length == 3 && batch[0].AsSpan().SequenceEqual("abc"u8) && batch[1].AsSpan().SequenceEqual(data) &&
                 batch[0].AsSpan().SequenceEqual(batch[2]), "verified batch preserves order and duplicates");

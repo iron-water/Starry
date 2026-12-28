@@ -3,6 +3,7 @@
     <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <IsAotCompatible>true</IsAotCompatible>
     <Version>0.2.0</Version>
     <Authors>iron-water</Authors>
     <Description>Local versioned workspace snapshots, incremental checkpoints and branch publication on top of FuFuReFS.</Description>

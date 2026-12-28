@@ -2,7 +2,10 @@ namespace FuFuReFS.Store;
 
 public sealed partial class SnapshotStore
 {
-    private byte[] WriteManifest(string path, Revision revision, CancellationToken ct = default, long? entryCount = null)
+    private byte[] WriteManifest(string path, Revision revision, CancellationToken ct = default, long? entryCount = null) =>
+        WriteManifestCore(path, revision, ct, entryCount, null);
+
+    private byte[] WriteManifestCore(string path, Revision revision, CancellationToken ct, long? entryCount, DirectoryIndex? liveIndex)
     {
         byte[] digest;
         var temp = path + ".pending";
@@ -11,7 +14,7 @@ public sealed partial class SnapshotStore
         {
             using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                digest = WritePages(output, revision, ct, entryCount);
+                digest = WritePages(output, revision, ct, entryCount, liveIndex);
                 output.Flush(true);
             }
             File.SetAttributes(temp, File.GetAttributes(temp) | FileAttributes.ReadOnly);

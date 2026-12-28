@@ -188,5 +188,70 @@ internal static class PageIntegrityChecks
         store.CollectGarbage(new() { CurrentOnly = true });
         Check(!File.Exists(file) && store.GetPageIndexReport(next) is { Incremental: false, SharedPages: 0 } &&
             SnapshotStore.Open(store.Root).Manifest(next).RootHash == beforeCut, "history cut materializes all inherited pages before retirement");
+
+        // Fork identity overlay (FFPI\x03): shares unchanged leaves while rebinding FileIds across Stat, List, Manifest, G2, and GC.
+        if (OperatingSystem.IsWindows())
+        {
+            string forkDir = Path.Combine(root, "ffpi-fork");
+            using var ws = store.Fork("main", forkDir);
+            File.WriteAllText(Path.Combine(forkDir, "rows", "f0005"), "fork-edit-1");
+            var cp1 = ws.Checkpoint();
+            var untouched = Path.Combine("rows", "f0299");
+            if (cp1.Incremental)
+            {
+                var rep1 = store.GetPageIndexReport(cp1.Id);
+                Check(rep1 is { Incremental: true, SharedPages: >= 1, RewrittenPages: >= 1 },
+                    "fork first checkpoint shares unchanged leaves via FFPI");
+                string cp1File = Manifest(store, cp1.Id);
+                byte[] cp1Bytes = File.ReadAllBytes(cp1File);
+                int ffpiPos = cp1Bytes.AsSpan().IndexOf("FFPI\x03"u8);
+                Check(ffpiPos > FirstPage, "fork first checkpoint writes FFPI table");
+
+                var parentEntry = store.Stat(next, untouched);
+                var statEntry = store.Stat(cp1.Id, untouched);
+                var manifestEntry = SnapshotStore.Open(store.Root).Manifest(cp1.Id).GetEntry(untouched);
+                var pageEntry = store.ReadDirectoryPage(cp1.Id, "rows", count: 65536).Entries.Single(e => e.RelativePath == untouched);
+                Check(statEntry?.FileId is Guid, "FFPI Stat returns non-null FileId");
+                Guid rebound = statEntry!.FileId!.Value;
+                Check(rebound != parentEntry?.FileId && manifestEntry?.FileId == rebound && pageEntry.FileId == rebound,
+                    "FFPI rebinds FileId consistently across Stat, Manifest and ReadDirectoryPage");
+
+                var badFfpi = cp1Bytes.ToArray();
+                badFfpi[ffpiPos + 10] ^= 1;
+                Replace(cp1File, badFfpi);
+                try
+                {
+                    Reject<InvalidDataException>(() => SnapshotStore.Open(store.Root).Manifest(cp1.Id), "damaged FFPI rejected by Manifest");
+                    Reject<InvalidDataException>(() => SnapshotStore.Open(store.Root).Stat(cp1.Id, untouched), "damaged FFPI rejected by Stat");
+                    Reject<InvalidDataException>(() => SnapshotStore.Open(store.Root).ReadDirectoryPage(cp1.Id, "rows", count: 65536), "damaged FFPI rejected by ReadDirectoryPage");
+                }
+                finally { Replace(cp1File, cp1Bytes); }
+
+                File.WriteAllText(Path.Combine(forkDir, "rows", "f0006"), "fork-edit-2");
+                var cp2 = ws.Checkpoint();
+                var rep2 = store.GetPageIndexReport(cp2.Id);
+                Check(rep2 is { Incremental: true, SharedPages: >= 1 } &&
+                    store.Stat(cp2.Id, untouched)?.FileId == rebound &&
+                    SnapshotStore.Open(store.Root).Manifest(cp2.Id).GetEntry(untouched)?.FileId == rebound,
+                    "second checkpoint above fork splices FFPI and preserves inherited FileId");
+
+                Check(store.Publish(ws, "main", next).Published, "publish fork checkpoint with FFPI");
+                ws.Destroy();
+                var beforeFfpiCut = store.Manifest(cp2.Id).RootHash;
+                store.CollectGarbage(new() { CurrentOnly = true });
+                byte[] compacted = File.ReadAllBytes(Manifest(store, cp2.Id));
+                Check(compacted.AsSpan().IndexOf("FFPI\x03"u8) < 0 &&
+                    store.GetPageIndexReport(cp2.Id) is { Incremental: false, SharedPages: 0 } &&
+                    SnapshotStore.Open(store.Root).Manifest(cp2.Id).RootHash == beforeFfpiCut &&
+                    SnapshotStore.Open(store.Root).Stat(cp2.Id, untouched)?.FileId == rebound,
+                    "CurrentOnly compaction folds FFPI into leaves and preserves FileId");
+            }
+            else
+            {
+                Check(store.Stat(cp1.Id, untouched)?.Sha256 == store.Stat(next, untouched)?.Sha256,
+                    "non-incremental fork checkpoint preserves untouched entries");
+                ws.Destroy();
+            }
+        }
     }
 }

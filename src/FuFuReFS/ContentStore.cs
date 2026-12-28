@@ -211,12 +211,12 @@ public sealed class ContentStore
         if (!File.Exists(counters)) return new();
         ReFS.NoLinks(counters);
         using var stream = File.OpenRead(counters);
-        var values = JsonSerializer.Deserialize<ConcurrentDictionary<string, int>>(stream);
+        var values = JsonSerializer.Deserialize(stream, FuFuReFSJsonContext.Default.ConcurrentDictionaryStringInt32);
         if (values == null || values.Any(p => p.Value < 0 || !ReFS.IsDigest(p.Key)))
             throw new InvalidDataException("Invalid rotation counters.");
         return values;
     }
-    private void SaveUses(ConcurrentDictionary<string, int> values) => AtomicFiles.Write(counters, s => JsonSerializer.Serialize(s, values));
+    private void SaveUses(ConcurrentDictionary<string, int> values) => AtomicFiles.Write(counters, s => JsonSerializer.Serialize(s, values, FuFuReFSJsonContext.Default.ConcurrentDictionaryStringInt32));
 }
 
 public static partial class ReFS

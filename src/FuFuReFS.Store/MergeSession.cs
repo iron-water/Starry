@@ -118,12 +118,6 @@ public sealed record MergeSessionState
 /// </remarks>
 public sealed class MergeSession
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        Converters = { new JsonStringEnumConverter() },
-    };
-
     private readonly SnapshotStore store;
     private readonly string source;
     private readonly string destination;
@@ -242,7 +236,7 @@ public sealed class MergeSession
     public static MergeSessionState LoadState(Stream source)
     {
         ArgumentNullException.ThrowIfNull(source);
-        var state = JsonSerializer.Deserialize<MergeSessionState>(source, JsonOptions)
+        var state = JsonSerializer.Deserialize(source, MergeSessionJsonContext.Default.MergeSessionState)
             ?? throw new InvalidDataException("Empty merge session state.");
         Validate(state);
         return state;
@@ -358,7 +352,7 @@ public sealed class MergeSession
     public void Save(Stream destination)
     {
         ArgumentNullException.ThrowIfNull(destination);
-        JsonSerializer.Serialize(destination, Export(), JsonOptions);
+        JsonSerializer.Serialize(destination, Export(), MergeSessionJsonContext.Default.MergeSessionState);
     }
 
     internal static InvalidOperationException Stale(string branch, GenerationId expected, GenerationId observed) =>

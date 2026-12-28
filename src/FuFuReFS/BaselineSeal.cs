@@ -4,8 +4,8 @@ namespace FuFuReFS;
 
 public static partial class ReFS
 {
-    private sealed record SealItem(string RelativePath, Guid? FileId, UnixFileMode? Mode);
-    private sealed record SealState(int Version, string Root, Guid? RootId, List<SealItem> Writable);
+    internal sealed record SealItem(string RelativePath, Guid? FileId, UnixFileMode? Mode);
+    internal sealed record SealState(int Version, string Root, Guid? RootId, List<SealItem> Writable);
 
     /// <summary>Marks regular files read-only as accident prevention. Keep the recovery file outside the tree.</summary>
     public static void SealDirectory(string directory, string sealFile, CancellationToken cancellationToken = default)
@@ -32,7 +32,7 @@ public static partial class ReFS
             }
         }
         // Record the old state first. Unseal is idempotent after interruption, even halfway through a seal.
-        AtomicFiles.Write(statePath, stream => JsonSerializer.Serialize(stream, state), overwrite: false);
+        AtomicFiles.Write(statePath, stream => JsonSerializer.Serialize(stream, state, FuFuReFSJsonContext.Default.SealState), overwrite: false);
         try
         {
             foreach (var item in state.Writable)
@@ -55,7 +55,7 @@ public static partial class ReFS
         var (root, statePath) = SealPaths(directory, sealFile);
         NoLinks(statePath);
         SealState? state;
-        using (var stream = File.OpenRead(statePath)) state = JsonSerializer.Deserialize<SealState>(stream);
+        using (var stream = File.OpenRead(statePath)) state = JsonSerializer.Deserialize(stream, FuFuReFSJsonContext.Default.SealState);
         if (state is not { Version: 1, Writable: not null } || !PathComparer.Equals(root, state.Root) ||
             OperatingSystem.IsWindows() && state.RootId != Native.FileIdentity(root))
             throw new InvalidDataException("Seal does not belong to this tree.");

@@ -138,12 +138,12 @@ public sealed partial class SnapshotStore
     }
     internal string WorkspaceFile(string root, string suffix) => PathIn("workspaces", Key(OperatingSystem.IsWindows() ? root.ToUpperInvariant() : root) + suffix);
     internal static void Write<T>(string path, T value, bool overwrite = true) =>
-        AtomicFiles.Write(path, s => JsonSerializer.Serialize(s, value), overwrite);
+        AtomicFiles.Write(path, s => JsonSerializer.Serialize(s, value, StoreJsonContext.TypeInfo<T>()), overwrite);
     internal static T Read<T>(string path)
     {
         ReFS.NoLinks(path);
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-        return JsonSerializer.Deserialize<T>(stream) ?? throw new InvalidDataException(path);
+        return JsonSerializer.Deserialize(stream, StoreJsonContext.TypeInfo<T>()) ?? throw new InvalidDataException(path);
     }
     // Reject incompatible markers before opening any generation or starting recovery.
     private static readonly string Platform = OperatingSystem.IsWindows() ? "Windows" : "Unix";
@@ -162,7 +162,7 @@ public sealed partial class SnapshotStore
             if (bytes.SequenceEqual(FormatBytes)) return CurrentFormat;
             stream.Position = 0;
         }
-        return JsonSerializer.Deserialize<string>(stream) ?? throw new InvalidDataException(path);
+        return JsonSerializer.Deserialize(stream, StoreJsonContext.Default.String) ?? throw new InvalidDataException(path);
     }
 
     private SnapshotStore(string root, StoreOptions options)

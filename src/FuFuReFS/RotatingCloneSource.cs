@@ -9,7 +9,7 @@ public sealed class RotatingCloneSource
 {
     private readonly string source, directory;
     private readonly int threshold;
-    private sealed record State(string Source, long Length, long Timestamp, Guid? Id, int Uses);
+    internal sealed record State(string Source, long Length, long Timestamp, Guid? Id, int Uses);
 
     public RotatingCloneSource(string source, string stateDirectory, int rotateAfter = 8000)
     {
@@ -37,7 +37,7 @@ public sealed class RotatingCloneSource
         {
             ReFS.NoLinks(metadata);
             using var stream = File.OpenRead(metadata);
-            var saved = JsonSerializer.Deserialize<State>(stream) ?? throw new InvalidDataException("Invalid rotation state.");
+            var saved = JsonSerializer.Deserialize(stream, FuFuReFSJsonContext.Default.State) ?? throw new InvalidDataException("Invalid rotation state.");
             if (saved.Uses < 0 || saved with { Uses = 0 } != state)
                 throw new InvalidDataException("The baseline changed. Use a new rotation directory.");
             uses = saved.Uses;
@@ -47,12 +47,12 @@ public sealed class RotatingCloneSource
 
         // Persist the reservation before creating the destination. A crash can overcount, never publish partial data.
         var chosen = Select(source, replica, uses, threshold, cancellationToken);
-        AtomicFiles.Write(metadata, s => JsonSerializer.Serialize(s, state with { Uses = chosen.NextUses }));
+        AtomicFiles.Write(metadata, s => JsonSerializer.Serialize(s, state with { Uses = chosen.NextUses }, FuFuReFSJsonContext.Default.State));
         var result = ReFS.CloneFile(chosen.Path, target, options, cancellationToken);
         if (result.ReferenceLimitFallbacks > 0)
         {
             // The clone is already visible. A failed hint update must not turn a successful copy into a failed one.
-            try { AtomicFiles.Write(metadata, s => JsonSerializer.Serialize(s, state with { Uses = threshold })); }
+            try { AtomicFiles.Write(metadata, s => JsonSerializer.Serialize(s, state with { Uses = threshold }, FuFuReFSJsonContext.Default.State)); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }

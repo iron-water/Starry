@@ -1,6 +1,6 @@
 using System.IO.Pipes;
+using System.Runtime.CompilerServices;
 using System.Runtime.Versioning;
-using System.Security.Principal;
 using FuFuReFS.Store;
 
 namespace FuFuReFS.Client;
@@ -16,8 +16,9 @@ public sealed class DaemonClient : IDisposable
     private readonly string? fallbackStore;
     private readonly PipeIdentity owner;
     private readonly Guid client = Guid.NewGuid();
-    private StoreSession? local;
-    private bool remote, disposed;
+    private NamedPipeClientStream? connection;
+    private ILocalSession? local;
+    private bool remote, transportFailed, disposed;
     private readonly HashSet<string> leases = new(StringComparer.Ordinal);
     private bool pendingFork;
 
@@ -78,31 +79,59 @@ public sealed class DaemonClient : IDisposable
 
     private T Call<T>(Verb verb, string operand = "") => (T)Call(verb, operand)!;
 
+    // Isolated so remote-only clients never JIT StoreSession or load SnapshotStore.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ILocalSession OpenLocal() => new StoreSession(fallbackStore!, branch, owner);
+
     private object? Call(Verb verb, string operand)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         byte[] request = Protocol.Request(verb, operand, client);
         if (local == null)
         {
-            using var pipe = new NamedPipeClientStream(".", pipeName, PipeIdentity.Access, PipeOptions.Asynchronous,
-                TokenImpersonationLevel.Identification, HandleInheritability.None);
-            try
+            if (connection == null)
             {
-                pipe.Connect(timeoutMs);
-                owner.VerifyServer(pipe);
-            }
-            catch (Exception e) when (!remote && fallbackStore != null && e is TimeoutException or UnauthorizedAccessException or IOException)
-            {
-                local = new StoreSession(fallbackStore, branch, owner);
+                NamedPipeClientStream? opened = null;
+                try
+                {
+                    opened = PipeIdentity.ConnectPipe(pipeName, timeoutMs);
+                    owner.VerifyServer(opened);
+                    connection = opened;
+                    opened = null;
+                }
+                catch (Exception e) when (!remote && fallbackStore != null && e is TimeoutException or UnauthorizedAccessException or IOException)
+                {
+                    opened?.Dispose();
+                    local = OpenLocal();
+                }
+                catch
+                {
+                    opened?.Dispose();
+                    throw;
+                }
             }
             if (local == null)
             {
                 remote = true;
                 // The connect timeout must not abort a long native materialization or checkpoint.
                 using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(10));
-                byte[] reply = Protocol.Exchange(pipe, request, deadline.Token).GetAwaiter().GetResult();
-                // The daemon has one protected pipe instance. Release it before decoding a large list.
-                pipe.Dispose();
+                byte[] reply;
+                try
+                {
+                    reply = Protocol.Exchange(connection!, request, deadline.Token).GetAwaiter().GetResult();
+                }
+                catch (Exception e) when (e is IOException or OperationCanceledException or InvalidDataException)
+                {
+                    // Application-level errors encoded in negative reply lengths throw IOException without breaking framing.
+                    // Only discard the persistent pipe when the stream itself broke or timed out.
+                    if (connection != null && (!connection.IsConnected || e is EndOfStreamException or OperationCanceledException or InvalidDataException))
+                    {
+                        transportFailed = true;
+                        connection.Dispose();
+                        connection = null;
+                    }
+                    throw;
+                }
                 return Protocol.Decode(verb, reply);
             }
         }
@@ -112,13 +141,15 @@ public sealed class DaemonClient : IDisposable
     public void Dispose()
     {
         if (disposed) return;
-        if (remote && (leases.Count != 0 || pendingFork))
+        if (remote && !transportFailed && (leases.Count != 0 || pendingFork))
         {
             // Release handles only. An abandoned directory may still contain uncommitted work.
             try { Call<bool>(Verb.Release); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or TimeoutException or OperationCanceledException) { }
         }
         disposed = true;
+        connection?.Dispose();
+        connection = null;
         local?.Dispose();
     }
 }

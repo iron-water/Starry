@@ -347,6 +347,7 @@ public sealed partial class SnapshotStore
         if (!options.DryRun)
         {
             readView = null;
+            leafOrderCache = null;
             lock (spareGate) spare = null;
         }
         int pendingRetention = retention - steps;

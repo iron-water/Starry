@@ -21,7 +21,7 @@ public sealed record TreeChange(string RelativePath, TreeEntry? Before, TreeEntr
 
 public sealed class TreeManifest
 {
-    private sealed record Document(int Version, bool Windows, bool HashContents, TreeEntry[] Entries);
+    internal sealed record Document(int Version, bool Windows, bool HashContents, TreeEntry[] Entries);
     private readonly Document document;
     private readonly Dictionary<string, Dictionary<string, TreeEntry>> children = new(ReFS.PathComparer);
     private readonly Lazy<Dictionary<string, byte[]>> hashes;
@@ -74,7 +74,7 @@ public sealed class TreeManifest
         {
             encoded.ResetWrittenCount();
             writer.Reset(encoded);
-            JsonSerializer.Serialize(writer, item.FileId == null ? item : item with { FileId = null });
+            JsonSerializer.Serialize(writer, item.FileId == null ? item : item with { FileId = null }, FuFuReFSJsonContext.Default.TreeEntry);
             writer.Flush();
             h.AppendData(encoded.WrittenSpan);
             if (item.Kind == EntryKind.Directory) h.AppendData(childDirHash(item.RelativePath));
@@ -145,7 +145,7 @@ public sealed class TreeManifest
                 // Keep v1 canonical JSON and object IDs while reusing the writer and backing array.
                 encoded.ResetWrittenCount();
                 writer.Reset(encoded);
-                JsonSerializer.Serialize(writer, item.FileId == null ? item : item with { FileId = null });
+                JsonSerializer.Serialize(writer, item.FileId == null ? item : item with { FileId = null }, FuFuReFSJsonContext.Default.TreeEntry);
                 writer.Flush();
                 h.AppendData(encoded.WrittenSpan);
                 if (item.Kind == EntryKind.Directory) h.AppendData(result[item.RelativePath]);
@@ -155,11 +155,11 @@ public sealed class TreeManifest
         return result;
     }
 
-    public void Save(Stream output) => JsonSerializer.Serialize(output, document);
+    public void Save(Stream output) => JsonSerializer.Serialize(output, document, FuFuReFSJsonContext.Default.Document);
 
     public static TreeManifest Load(Stream input)
     {
-        var doc = JsonSerializer.Deserialize<Document>(input);
+        var doc = JsonSerializer.Deserialize(input, FuFuReFSJsonContext.Default.Document);
         if (doc is not { Version: 1, Entries: not null } || doc.Windows != OperatingSystem.IsWindows() || doc.Entries.Any(e => e == null))
             throw new InvalidDataException("Unsupported tree manifest format or platform.");
         return new(doc.Entries, doc.HashContents);

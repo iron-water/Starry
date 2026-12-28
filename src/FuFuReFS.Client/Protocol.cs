@@ -83,17 +83,49 @@ internal static class Protocol
         return bytes;
     }
 
-    internal static async ValueTask<(Verb Verb, string Operand, Guid Client)> Receive(Stream pipe, CancellationToken ct)
+    internal static async ValueTask<(Verb Verb, string Operand, Guid Client)?> TryReceive(Stream pipe,
+        CancellationToken waitCt, CancellationToken stopCt)
     {
-        byte[] header = new byte[20];
-        await pipe.ReadExactlyAsync(header, ct).ConfigureAwait(false);
-        int size = BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(2));
-        if (header[0] != Version || size > MaxOperand) throw new InvalidDataException("Invalid request.");
-        byte[] data = new byte[size];
-        if (size > 0) await pipe.ReadExactlyAsync(data, ct).ConfigureAwait(false);
-        var client = new Guid(header.AsSpan(4));
-        if (client == Guid.Empty) throw new InvalidDataException("A client session is required.");
-        return ((Verb)header[1], Utf8.GetString(data), client);
+        byte[] buf = System.Buffers.ArrayPool<byte>.Shared.Rent(512);
+        try
+        {
+            int got = await pipe.ReadAsync(buf.AsMemory(0, 512), waitCt).ConfigureAwait(false);
+            if (got == 0) return null; // Clean peer close between keep-alive requests.
+            CancellationTokenSource? bodyDeadline = null;
+            try
+            {
+                CancellationToken BodyCt()
+                {
+                    if (bodyDeadline == null)
+                    {
+                        bodyDeadline = CancellationTokenSource.CreateLinkedTokenSource(stopCt);
+                        bodyDeadline.CancelAfter(TimeSpan.FromSeconds(5));
+                    }
+                    return bodyDeadline.Token;
+                }
+                if (got < 20)
+                {
+                    await pipe.ReadExactlyAsync(buf.AsMemory(got, 20 - got), BodyCt()).ConfigureAwait(false);
+                    got = 20;
+                }
+                int size = BinaryPrimitives.ReadUInt16LittleEndian(buf.AsSpan(2));
+                if (buf[0] != Version || size > MaxOperand) throw new InvalidDataException("Invalid request.");
+                var client = new Guid(buf.AsSpan(4, 16));
+                if (client == Guid.Empty) throw new InvalidDataException("A client session is required.");
+                var verb = (Verb)buf[1];
+                int total = 20 + size;
+                if (got > total) throw new InvalidDataException("Unexpected pipelined request bytes.");
+                if (size == 0) return (verb, "", client);
+                if (got == total) return (verb, Utf8.GetString(buf, 20, size), client);
+                byte[] data = new byte[size];
+                int have = got - 20;
+                if (have > 0) buf.AsSpan(20, have).CopyTo(data);
+                await pipe.ReadExactlyAsync(data.AsMemory(have), BodyCt()).ConfigureAwait(false);
+                return (verb, Utf8.GetString(data), client);
+            }
+            finally { bodyDeadline?.Dispose(); }
+        }
+        finally { System.Buffers.ArrayPool<byte>.Shared.Return(buf); }
     }
 
     internal static async ValueTask Reply(Stream pipe, object? response, bool error, CancellationToken ct)
@@ -111,21 +143,33 @@ internal static class Protocol
         if (inline) data.CopyTo(header.AsMemory(sizeof(int)));
         await pipe.WriteAsync(header, ct).ConfigureAwait(false);
         if (!inline) await pipe.WriteAsync(data, ct).ConfigureAwait(false);
-        // DisconnectNamedPipe discards unread bytes. Wait for the client to consume the reply and close.
-        await pipe.ReadAsync(new byte[1], ct).ConfigureAwait(false);
     }
 
     internal static async Task<byte[]> Exchange(Stream pipe, byte[] request, CancellationToken ct)
     {
         await pipe.WriteAsync(request, ct).ConfigureAwait(false);
-        byte[] header = new byte[4];
-        await pipe.ReadExactlyAsync(header, ct).ConfigureAwait(false);
-        int length = BinaryPrimitives.ReadInt32LittleEndian(header);
-        if (length is < -MaxReply or > MaxReply) throw new InvalidDataException("Invalid reply length.");
-        byte[] data = GC.AllocateUninitializedArray<byte>(Math.Abs(length));
-        if (length != 0) await pipe.ReadExactlyAsync(data, ct).ConfigureAwait(false);
-        if (length < 0) throw new IOException(Utf8.GetString(data));
-        return data;
+        byte[] first = System.Buffers.ArrayPool<byte>.Shared.Rent(8192 + sizeof(int));
+        try
+        {
+            int got = await pipe.ReadAsync(first.AsMemory(0, 8192 + sizeof(int)), ct).ConfigureAwait(false);
+            if (got == 0) throw new EndOfStreamException("Daemon closed the pipe.");
+            if (got < 4)
+            {
+                await pipe.ReadExactlyAsync(first.AsMemory(got, 4 - got), ct).ConfigureAwait(false);
+                got = 4;
+            }
+            int length = BinaryPrimitives.ReadInt32LittleEndian(first);
+            if (length is < -MaxReply or > MaxReply) throw new InvalidDataException("Invalid reply length.");
+            int abs = Math.Abs(length);
+            int have = got - 4;
+            if (have > abs) throw new InvalidDataException("Unexpected trailing reply bytes.");
+            byte[] data = GC.AllocateUninitializedArray<byte>(abs);
+            if (have > 0) first.AsSpan(4, have).CopyTo(data);
+            if (have < abs) await pipe.ReadExactlyAsync(data.AsMemory(have), ct).ConfigureAwait(false);
+            if (length < 0) throw new IOException(Utf8.GetString(data));
+            return data;
+        }
+        finally { System.Buffers.ArrayPool<byte>.Shared.Return(first); }
     }
 
     private static ReadOnlyMemory<byte> Encode(object? response)

@@ -5,10 +5,15 @@ using Microsoft.Win32.SafeHandles;
 
 namespace FuFuReFS.Client;
 
+internal interface ILocalSession : IDisposable
+{
+    object? Execute(Verb verb, string operand, Guid client, uint pid = 0);
+}
+
 // One actor owns all workspace handles. Only the store's identity-checked reclaim worker
 // may run beside it. A lease requires its original private client session as well as its public ID.
 [SupportedOSPlatform("windows")]
-internal sealed class StoreSession : IDisposable
+internal sealed class StoreSession : ILocalSession
 {
     internal delegate WarmPool Register(SnapshotStore store, string branch, WarmPoolOptions options, out int restored);
     private sealed record Active(Workspace Workspace, PrivateDirectories.FileId Identity, Guid Client, SafeProcessHandle? Owner);
@@ -61,7 +66,7 @@ internal sealed class StoreSession : IDisposable
         }
     }
 
-    internal object? Execute(Verb verb, string operand, Guid client, uint pid = 0)
+    public object? Execute(Verb verb, string operand, Guid client, uint pid = 0)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         if (verb is Verb.Fork or Verb.Status or Verb.Shutdown or Verb.Release && operand.Length != 0)
@@ -70,10 +75,14 @@ internal sealed class StoreSession : IDisposable
         if (verb != Verb.Status) Volatile.Write(ref lastRequest, long.MaxValue);
         try
         {
-            directories.Verify();
+            // All managed directories stay pinned without FileShare.Delete for the session lifetime,
+            // and store reads open no-follow handles and authenticate content digests. Re-verify
+            // directory identities on every mutating verb (and on Seal/Drain/Dispose).
+            if (verb is not (Verb.ReadFile or Verb.ReadFiles or Verb.Stat or Verb.List or Verb.Status))
+                directories.Verify();
             // Process handles identify a specific lifetime even after PID reuse. An abrupt
             // client exit releases only the open lease, never a caller's uncommitted work.
-            ReleaseExitedClients();
+            if (leases.Count != 0) ReleaseExitedClients();
             switch (verb)
             {
                 case Verb.ReadFile: return ReadFile(operand);

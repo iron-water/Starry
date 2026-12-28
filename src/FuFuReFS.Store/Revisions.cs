@@ -173,7 +173,7 @@ public sealed partial class SnapshotStore
         using var access = Enter();
         foreach (var item in Load(id).Items.Values.OrderBy(x => x.Path, StringComparer.Ordinal))
         {
-            JsonSerializer.Serialize(destination, item);
+            JsonSerializer.Serialize(destination, item, StoreJsonContext.Default.Item);
             destination.WriteByte((byte)'\n');
         }
     }
@@ -205,7 +205,7 @@ public sealed partial class SnapshotStore
     }
 
     // Staging keeps partial generations invisible. Only explicit history truncation rewrites a published manifest.
-    private byte[] Save(Revision revision, string root, CancellationToken ct, ParallelCapture? parallel, int entryCount)
+    private byte[] Save(Revision revision, string root, CancellationToken ct, ParallelCapture? parallel, int entryCount, DirectoryIndex? liveIndex = null)
     {
         // Aliases in this generation name the canonical file via OwnerPath. Write it exactly once.
         var files = revision.Updates.Where(i => i.Owner == revision.Id && i.OwnerPath == null && parallel?.Prepared(i) != true).ToArray();
@@ -218,7 +218,7 @@ public sealed partial class SnapshotStore
 
             SaveFiles(root, stage, files, overlap ? workers - 1 : workers, meter, ct);
             return revision;
-        }, ct, parallel, overlap ? revision : null, entryCount) ?? throw new InvalidOperationException("Checkpoint did not produce a manifest.");
+        }, ct, parallel, overlap ? revision : null, entryCount, liveIndex) ?? throw new InvalidOperationException("Checkpoint did not produce a manifest.");
     }
 
     private void SaveFiles(string root, string stage, Item[] files, int workers, PhaseMeter? meter, CancellationToken ct)
@@ -313,7 +313,7 @@ public sealed partial class SnapshotStore
     }
 
     private byte[]? Stage(GenerationId id, Func<string, Revision?> build, CancellationToken ct,
-        ParallelCapture? parallel = null, Revision? ready = null, long? entryCount = null)
+        ParallelCapture? parallel = null, Revision? ready = null, long? entryCount = null, DirectoryIndex? liveIndex = null)
     {
         string path = Generation(id), stage = path + ".building";
         ReFS.NoLinks(Path.GetDirectoryName(stage)!);
@@ -340,7 +340,7 @@ public sealed partial class SnapshotStore
                         () => build(stage), () =>
                         {
                             long start = Stopwatch.GetTimestamp();
-                            digest = WriteManifest(manifest, ready, ct, entryCount);
+                            digest = WriteManifestCore(manifest, ready, ct, entryCount, liveIndex);
                             encoding = Stopwatch.GetElapsedTime(start);
                         });
                 }
@@ -352,7 +352,7 @@ public sealed partial class SnapshotStore
             ct.ThrowIfCancellationRequested();
             using var meter = Measure(StorePhase.PublishManifest);
             if (meter != null) meter.PriorWork = encoding;
-            digest ??= WriteManifest(manifest, revision, ct, entryCount);
+            digest ??= WriteManifestCore(manifest, revision, ct, entryCount, liveIndex);
             ct.ThrowIfCancellationRequested();
             Directory.Move(stage, path);
             return digest;

@@ -60,6 +60,8 @@ public sealed partial class SnapshotStore
         internal ReadState? SharedOrigin(SnapshotItems next) =>
             ReferenceEquals(Items.Base, next.Base) ? Origin ?? this : null;
     }
+    private sealed record LeafOrderEntry(GenerationId Id, byte[] Digest, string[] Order);
+    private volatile LeafOrderEntry? leafOrderCache;
     private volatile ReadView? readView;
     private readonly object readLoadGate = new();
 

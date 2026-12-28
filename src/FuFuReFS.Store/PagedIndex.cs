@@ -18,11 +18,17 @@ public sealed partial class SnapshotStore
     private const int MaxExpandedPathBytes = MaxPageBytes * 4;
     private sealed record Fence(string Last, string Digest, int Count, GenerationId Owner, long Offset, int Length, byte[]? Updates);
     private sealed record PageRoot(Revision Header, ManifestStamp[] Chain, long Count, long FileCount, long LogicalBytes,
-        string TreeHash, string DirsDigest, long DirsOffset, int DirsLength, Fence[] Pages);
+        string TreeHash, string DirsDigest, long DirsOffset, int DirsLength, Fence[] Pages,
+        string? ForkIdsDigest = null, long ForkIdsOffset = 0, int ForkIdsLength = 0);
 
+    private static ReadOnlySpan<char> ParentSpan(string path)
+    {
+        int slash = path.LastIndexOf(Path.DirectorySeparatorChar);
+        return slash <= 0 ? ReadOnlySpan<char>.Empty : path.AsSpan(0, slash);
+    }
     private static int CompareNames(string x, string y)
     {
-        int parent = Path.GetDirectoryName(x.AsSpan()).CompareTo(Path.GetDirectoryName(y.AsSpan()),
+        int parent = ParentSpan(x).CompareTo(ParentSpan(y),
             OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
         return parent != 0 ? parent : ReFS.PathComparer.Compare(x, y);
     }
@@ -95,6 +101,10 @@ public sealed partial class SnapshotStore
         if (root.DirsLength is < 1 or > MaxPageBytes || root.Count is < 0 or > int.MaxValue ||
             root.FileCount < 0 || root.FileCount > root.Count || root.LogicalBytes < 0 || root.Chain.Length != root.Header.Depth + 1)
             throw new InvalidDataException("Invalid page totals.");
+        if (root.ForkIdsLength < 0 || root.ForkIdsLength > MaxPageBytes ||
+            (root.ForkIdsLength > 0 && (root.Header.Depth == 0 || root.ForkIdsDigest == null ||
+                root.ForkIdsLength != 9 + root.Count * 16 || root.ForkIdsOffset != root.DirsOffset - root.ForkIdsLength)))
+            throw new InvalidDataException("Invalid fork identity table.");
         var owners = new HashSet<GenerationId>();
         foreach (var stamp in root.Chain)
             if (!owners.Add(stamp.Id)) throw new InvalidDataException("Cyclic storage chain.");
@@ -112,11 +122,13 @@ public sealed partial class SnapshotStore
                 if (fence.Updates is { } bits && fence.Count % 8 != 0 && (bits[^1] >> (fence.Count % 8)) != 0)
                     throw new InvalidDataException("Invalid update mask.");
             }
-            else if (root.Header.Fork?.ParentIds != null) throw new InvalidDataException("Incomplete identity rebind.");
+            else if (root.Header.Fork?.ParentIds != null && root.ForkIdsLength == 0)
+                throw new InvalidDataException("Incomplete identity rebind.");
             count += fence.Count;
             last = fence.Last;
         }
-        if (count != root.Count || offset != root.DirsOffset) throw new InvalidDataException("Incomplete page index.");
+        long expectedEnd = root.ForkIdsLength > 0 ? root.ForkIdsOffset : root.DirsOffset;
+        if (count != root.Count || offset != expectedEnd) throw new InvalidDataException("Incomplete page index.");
     }
 
     private PageRoot ReadRoot(GenerationId id, CancellationToken ct)
@@ -246,10 +258,24 @@ public sealed partial class SnapshotStore
         return hashes;
     }
 
+    private static byte[]? ReadForkIds(PageRoot root, PageReader scan)
+    {
+        if (root.ForkIdsLength == 0) return null;
+        var body = scan.Read(root.Header.Id, root.ForkIdsOffset, root.ForkIdsLength, root.ForkIdsDigest!);
+        if (body.Length != 9 + root.Count * 16 || !body[..5].SequenceEqual(PagedIndexBinary.ForkIdsMagic) ||
+            BinaryPrimitives.ReadInt32LittleEndian(body[5..]) != root.Count)
+            throw new InvalidDataException("Damaged fork identity table.");
+        return body[9..].ToArray();
+    }
+
     private Revision ReadRows(PageRoot root, PageReader scan, bool includeInherited, Action<Item>? visit, CancellationToken ct)
     {
+        byte[]? forkIds = includeInherited ? ReadForkIds(root, scan) : null;
+        string[]? leafOrder = includeInherited && Options.ReadIndexCacheEntries > 0 &&
+            root.Count is > 0 && root.Count <= Options.ReadIndexCacheEntries ? new string[root.Count] : null;
         var updates = new List<Item>();
         string? before = null;
+        int rowOffset = 0;
         foreach (var page in root.Pages)
         {
             ct.ThrowIfCancellationRequested();
@@ -259,12 +285,23 @@ public sealed partial class SnapshotStore
                 var rows = ReadLeaf(page, before, scan);
                 for (int i = 0; i < rows.Length; i++)
                 {
-                    visit?.Invoke(rows[i]);
-                    if (local && (page.Updates == null || (page.Updates[i / 8] & (1 << (i % 8))) != 0)) updates.Add(rows[i]);
+                    var item = rows[i];
+                    if (leafOrder != null) leafOrder[rowOffset + i] = item.Path;
+                    if (forkIds != null)
+                    {
+                        var fid = new Guid(forkIds.AsSpan((rowOffset + i) * 16, 16));
+                        Guid? bound = fid == Guid.Empty ? null : fid;
+                        if (item.Entry.FileId != bound) item = item with { Entry = item.Entry with { FileId = bound } };
+                    }
+                    visit?.Invoke(item);
+                    if (local && (page.Updates == null || (page.Updates[i / 8] & (1 << (i % 8))) != 0)) updates.Add(item);
                 }
             }
+            rowOffset += page.Count;
             before = page.Last;
         }
+        if (leafOrder != null && rowOffset == leafOrder.Length)
+            leafOrderCache = new(root.Header.Id, root.Chain[0].Digest, leafOrder);
         updates.Sort(static (a, b) => string.CompareOrdinal(a.Path, b.Path));
         return root.Header with { Updates = [.. updates] };
     }
@@ -282,10 +319,10 @@ public sealed partial class SnapshotStore
         var root = ReadRoot(generation, ct);
         int shared = root.Pages.Count(page => page.Owner != generation);
         return new(generation, root.Pages.Length, shared, root.Pages.Length - shared,
-            root.Header.StorageParent != null && root.Header.Fork?.ParentIds == null);
+            root.Header.StorageParent != null && (root.Header.Fork?.ParentIds == null || shared > 0));
     }
 
-    private byte[] WritePages(FileStream file, Revision tip, CancellationToken ct, long? entryCount)
+    private byte[] WritePages(FileStream file, Revision tip, CancellationToken ct, long? entryCount, DirectoryIndex? liveIndex = null)
     {
         ValidateRevision(tip, tip.Id);
         var parent = tip.StorageParent is { } prior ? ReadRoot(prior, ct) : null;
@@ -301,59 +338,53 @@ public sealed partial class SnapshotStore
         var pages = new List<Fence>();
         long files, bytes;
         Dictionary<string, byte[]> hashes;
-        if (parent == null || tip.Fork?.ParentIds != null)
+        byte[]? forkIdsPayload = null;
+        List<Item[]>? fullLeaves = null;
+        if (parent == null)
         {
-            // A fork's first identity vector replaces all physical IDs once. Later generations
-            // share its leaves normally. The logical update mask remains sparse even here.
-            IEnumerable<Item> effective = tip.Updates;
-            if (parent != null && tip.Fork is { ParentIds: { } ids } fork)
-            {
-                // The parent is immutable and its rows are already in canonical ordinal order
-                // in a validated snapshot. Avoid creating a second mutable directory/child index.
-                var cached = readView?.State;
-                if (cached?.Proof is { Length: > 0 } proof && proof[0].Id == parent.Header.Id &&
-                    proof[0].Digest.AsSpan().SequenceEqual(parent.Chain[0].Digest))
-                {
-                    VerifyPageBytes(parent, ct);
-                    ValidateTotals(parent, cached.Tree);
-                    var entries = cached.Tree.Entries;
-                    if (fork.RootId == Guid.Empty || ids.Length != 16L * entries.Count)
-                        throw new InvalidDataException("Invalid fork identity vector.");
-                    var seen = new HashSet<Guid>(entries.Count);
-                    var bound = new Dictionary<string, Item>(entries.Count, ReFS.PathComparer);
-                    for (int i = 0; i < entries.Count; i++)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        Guid id = new(ids.AsSpan(i * 16, 16));
-                        if (id == Guid.Empty || id == fork.RootId || !seen.Add(id))
-                            throw new InvalidDataException("Invalid fork identity vector.");
-                        var old = cached.Items.Get(entries[i].RelativePath)!;
-                        bound.Add(old.Path, old with { Entry = old.Entry with { FileId = id } });
-                    }
-                    foreach (var name in tip.Removed) bound.Remove(name);
-                    foreach (var item in tip.Updates) bound[item.Path] = item;
-                    effective = bound.Values;
-                }
-                else
-                {
-                    var index = new DirectoryIndex();
-                    _ = ReadDirHashes(parent, scan);
-                    _ = ReadRows(parent, scan, true, item => index.Set(item.Path, item), ct);
-                    ValidateTotals(parent, index.Tree());
-                    if (!index.BindIdentities(ids, fork.RootId)) throw new InvalidDataException("Invalid fork identity vector.");
-                    foreach (var name in tip.Removed) index.Set(name, null);
-                    foreach (var item in tip.Updates) index.Set(item.Path, item);
-                    effective = index.Items.Values;
-                }
-            }
-            var tree = new TreeManifest(effective.Select(item => item.Entry).ToArray(), true);
+            var tree = new TreeManifest(tip.Updates.Select(item => item.Entry).ToArray(), true);
             files = tree.FileCount;
             bytes = tree.LogicalBytes;
             hashes = tree.DirectoryHashes;
-            SaveLeaves(effective, null);
+            if (Options.ReadIndexCacheEntries > 0 && tip.Updates.Length is > 0 && tip.Updates.Length <= Options.ReadIndexCacheEntries)
+                fullLeaves = [];
+            SaveLeaves(tip.Updates, null, fullLeaves);
         }
         else
         {
+            byte[]? parentForkIds = null;
+            if (tip.Fork is { ParentIds: { } ids } fork)
+            {
+                if (fork.RootId == Guid.Empty || ids.Length != 16L * parent.Count)
+                    throw new InvalidDataException("Invalid fork identity vector.");
+                if (liveIndex == null)
+                {
+                    var rebuilt = new DirectoryIndex();
+                    _ = ReadDirHashes(parent, scan);
+                    _ = ReadRows(parent, scan, true, item => rebuilt.Set(item.Path, item), ct);
+                    ValidateTotals(parent, rebuilt.Tree());
+                    if (!rebuilt.BindIdentities(ids, fork.RootId)) throw new InvalidDataException("Invalid fork identity vector.");
+                    foreach (var name in tip.Removed) rebuilt.Set(name, null);
+                    foreach (var item in tip.Updates) rebuilt.Set(item.Path, item);
+                    liveIndex = rebuilt;
+                }
+                else
+                {
+                    var seen = new HashSet<Guid>((int)parent.Count);
+                    var guids = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, Guid>(ids);
+                    for (int i = 0; i < guids.Length; i++)
+                    {
+                        Guid g = guids[i];
+                        if (g == Guid.Empty || g == fork.RootId || !seen.Add(g))
+                            throw new InvalidDataException("Invalid fork identity vector.");
+                    }
+                }
+            }
+            else if (parent.ForkIdsLength > 0)
+            {
+                parentForkIds = ReadForkIds(parent, scan);
+            }
+
             hashes = ReadDirHashes(parent, scan);
             files = parent.FileCount;
             bytes = parent.LogicalBytes;
@@ -369,16 +400,24 @@ public sealed partial class SnapshotStore
                 group[name] = item;
             }
             var written = new Dictionary<string, Item[]>(StringComparer.Ordinal);
+            List<(int Bucket, Item[]? OldRows, List<Item[]> NewLeaves)>? bucketTrack =
+                parentForkIds != null || tip.Fork?.ParentIds != null ? [] : null;
             for (int i = 0; i < Math.Max(1, parent.Pages.Length); i++)
             {
                 ct.ThrowIfCancellationRequested();
                 if (!groups.TryGetValue(i, out var edits))
                 {
-                    if (i < parent.Pages.Length) pages.Add(parent.Pages[i] with { Updates = null });
+                    if (i < parent.Pages.Length)
+                    {
+                        pages.Add(parent.Pages[i] with { Updates = null });
+                        bucketTrack?.Add((i, null, []));
+                    }
                     continue;
                 }
-                var map = parent.Pages.Length == 0 ? new Dictionary<string, Item>(ReFS.PathComparer) :
-                    ReadLeaf(parent.Pages[i], i == 0 ? null : parent.Pages[i - 1].Last, scan).ToDictionary(item => item.Path, ReFS.PathComparer);
+                Item[]? oldRows = parent.Pages.Length == 0 ? null :
+                    ReadLeaf(parent.Pages[i], i == 0 ? null : parent.Pages[i - 1].Last, scan);
+                var map = oldRows == null ? new Dictionary<string, Item>(ReFS.PathComparer) :
+                    oldRows.ToDictionary(item => item.Path, ReFS.PathComparer);
                 foreach (var (name, item) in edits)
                 {
                     map.Remove(name, out var old);
@@ -394,7 +433,9 @@ public sealed partial class SnapshotStore
                         map.Add(item.Path, item);
                     }
                 }
-                SaveLeaves(map.Values, written);
+                List<Item[]>? emitted = bucketTrack != null ? [] : null;
+                SaveLeaves(map.Values, written, emitted);
+                bucketTrack?.Add((i, oldRows, emitted!));
             }
             foreach (string gone in removed) hashes.Remove(gone);
             var fences = pages.ToArray();
@@ -407,15 +448,131 @@ public sealed partial class SnapshotStore
                 hashes[dir] = TreeManifest.HashDirectory(children, child => hashes.TryGetValue(child, out var hash)
                     ? hash : throw new InvalidDataException("Missing directory hash."));
             }
+
+            long totalCount = pages.Sum(static page => (long)page.Count);
+            if (bucketTrack != null && totalCount > 0)
+            {
+                if (totalCount > (MaxPageBytes - 9) / 16) throw new InvalidDataException("Oversized fork identity table.");
+                forkIdsPayload = GC.AllocateUninitializedArray<byte>(9 + (int)totalCount * 16);
+                PagedIndexBinary.ForkIdsMagic.CopyTo(forkIdsPayload);
+                BinaryPrimitives.WriteInt32LittleEndian(forkIdsPayload.AsSpan(5), (int)totalCount);
+                if (tip.Fork?.ParentIds != null)
+                {
+                    var forkRoot = tip.Fork.RootId;
+                    if (liveIndex!.Items.Count != totalCount)
+                        throw new InvalidDataException("Fork identity count mismatch.");
+                    string[]? cachedOrder = null;
+                    var cached = leafOrderCache;
+                    if (cached != null && cached.Id == parent.Header.Id &&
+                        cached.Digest.AsSpan().SequenceEqual(parent.Chain[0].Digest) &&
+                        cached.Order.Length == parent.Count)
+                    {
+                        cachedOrder = cached.Order;
+                    }
+                    if (cachedOrder != null && cachedOrder.Length == parent.Count)
+                    {
+                        int parentRow = 0, outRow = 0;
+                        foreach (var (bucket, oldRows, newLeaves) in bucketTrack)
+                        {
+                            int parentBucketCount = bucket < parent.Pages.Length ? parent.Pages[bucket].Count : 0;
+                            if (oldRows == null && newLeaves.Count == 0)
+                            {
+                                if (cachedOrder[parentRow + parentBucketCount - 1] != parent.Pages[bucket].Last)
+                                    throw new InvalidDataException("Cached leaf order mismatch.");
+                                for (int k = 0; k < parentBucketCount; k++)
+                                {
+                                    var fid = liveIndex.Items[cachedOrder[parentRow + k]].Entry.FileId ?? Guid.Empty;
+                                    if (fid == Guid.Empty || fid == forkRoot)
+                                        throw new InvalidDataException("Invalid fork identity vector.");
+                                    fid.TryWriteBytes(forkIdsPayload.AsSpan(9 + outRow * 16));
+                                    outRow++;
+                                }
+                            }
+                            else
+                            {
+                                foreach (var leaf in newLeaves)
+                                    for (int k = 0; k < leaf.Length; k++)
+                                    {
+                                        var fid = liveIndex.Items[leaf[k].Path].Entry.FileId ?? Guid.Empty;
+                                        if (fid == forkRoot)
+                                            throw new InvalidDataException("Invalid fork identity vector.");
+                                        fid.TryWriteBytes(forkIdsPayload.AsSpan(9 + outRow * 16));
+                                        outRow++;
+                                    }
+                            }
+                            parentRow += parentBucketCount;
+                        }
+                        if (outRow != totalCount) throw new InvalidDataException("Fork identity write mismatch.");
+                    }
+                    else
+                    {
+                        var sorted = liveIndex.Items.Values.ToArray();
+                        Array.Sort(sorted, static (a, b) => CompareNames(a.Path, b.Path));
+                        for (int k = 0; k < sorted.Length; k++)
+                        {
+                            var fid = sorted[k].Entry.FileId ?? Guid.Empty;
+                            if (fid == forkRoot)
+                                throw new InvalidDataException("Invalid fork identity vector.");
+                            fid.TryWriteBytes(forkIdsPayload.AsSpan(9 + k * 16));
+                        }
+                    }
+                }
+                else
+                {
+                    int parentRow = 0, outRow = 0;
+                    foreach (var (bucket, oldRows, newLeaves) in bucketTrack)
+                    {
+                        int parentBucketCount = bucket < parent.Pages.Length ? parent.Pages[bucket].Count : 0;
+                        if (oldRows == null && newLeaves.Count == 0)
+                        {
+                            Buffer.BlockCopy(parentForkIds!, parentRow * 16, forkIdsPayload, 9 + outRow * 16, parentBucketCount * 16);
+                            outRow += parentBucketCount;
+                        }
+                        else
+                        {
+                            var edits = groups[bucket];
+                            Dictionary<string, int>? oldPos = null;
+                            if (oldRows != null)
+                            {
+                                oldPos = new(oldRows.Length, ReFS.PathComparer);
+                                for (int k = 0; k < oldRows.Length; k++) oldPos.Add(oldRows[k].Path, parentRow + k);
+                            }
+                            foreach (var leaf in newLeaves)
+                                for (int k = 0; k < leaf.Length; k++)
+                                {
+                                    var row = leaf[k];
+                                    if (edits.TryGetValue(row.Path, out var edited))
+                                        (edited?.Entry.FileId ?? Guid.Empty).TryWriteBytes(forkIdsPayload.AsSpan(9 + outRow * 16));
+                                    else if (oldPos != null && oldPos.TryGetValue(row.Path, out int prevIdx))
+                                        Buffer.BlockCopy(parentForkIds!, prevIdx * 16, forkIdsPayload, 9 + outRow * 16, 16);
+                                    else
+                                        (row.Entry.FileId ?? Guid.Empty).TryWriteBytes(forkIdsPayload.AsSpan(9 + outRow * 16));
+                                    outRow++;
+                                }
+                        }
+                        parentRow += parentBucketCount;
+                    }
+                    if (outRow != totalCount) throw new InvalidDataException("Fork identity splice mismatch.");
+                }
+            }
         }
         long count = pages.Sum(static page => (long)page.Count);
         if (entryCount.HasValue && count != entryCount) throw new InvalidDataException("Generation entry count mismatch.");
+        long forkIdsOffset = 0;
+        int forkIdsLength = 0;
+        string? forkIdsDigest = null;
+        if (forkIdsPayload != null)
+        {
+            forkIdsOffset = file.Position;
+            forkIdsLength = forkIdsPayload.Length;
+            forkIdsDigest = WriteBlock(forkIdsPayload);
+        }
         long dirsOffset = file.Position;
         byte[] dirs = PagedIndexBinary.EncodeDirHashes(hashes);
         string dirsDigest = WriteBlock(dirs);
         ManifestStamp[] chain = [new(tip.Id, []), .. parent?.Chain ?? []];
         var root = new PageRoot(tip, chain, count, files, bytes, Convert.ToHexString(hashes[""]),
-            dirsDigest, dirsOffset, dirs.Length, [.. pages]);
+            dirsDigest, dirsOffset, dirs.Length, [.. pages], forkIdsDigest, forkIdsOffset, forkIdsLength);
         ValidateRoot(root, tip.Id);
         byte[] body = PagedIndexBinary.EncodeRoot(root);
         if (body.Length > MaxPageBytes) throw new InvalidDataException("Oversized generation root.");
@@ -428,6 +585,14 @@ public sealed partial class SnapshotStore
         BinaryPrimitives.WriteInt32LittleEndian(size, body.Length);
         file.Write(size);
         file.Write(digest);
+        if (fullLeaves != null && count > 0)
+        {
+            var order = new string[(int)count];
+            int pos = 0;
+            foreach (var leaf in fullLeaves)
+                for (int k = 0; k < leaf.Length; k++) order[pos++] = leaf[k].Path;
+            leafOrderCache = new(tip.Id, digest, order);
+        }
         return digest;
 
         string WriteBlock(byte[] payload)
@@ -436,7 +601,7 @@ public sealed partial class SnapshotStore
             file.Write(payload);
             return Convert.ToHexString(SHA256.HashData(payload));
         }
-        void SaveLeaves(IEnumerable<Item> values, Dictionary<string, Item[]>? cache)
+        void SaveLeaves(IEnumerable<Item> values, Dictionary<string, Item[]>? cache, List<Item[]>? emitted = null)
         {
             foreach (var leaf in values.OrderBy(x => x.Path, Comparer<string>.Create(CompareNames)).Chunk(LeafCount))
             {
@@ -453,32 +618,49 @@ public sealed partial class SnapshotStore
                 string hash = WriteBlock(payload);
                 pages.Add(new(leaf[^1].Path, hash, leaf.Length, tip.Id, offset, payload.Length, mask));
                 cache?.TryAdd(hash, leaf);
+                emitted?.Add(leaf);
             }
         }
     }
 
-    private List<TreeEntry> CollectDirectChildren(Fence[] pages, string directory, Dictionary<string, Item[]>? cache, CancellationToken ct, PageReader? reader = null)
+    private List<TreeEntry> CollectDirectChildren(Fence[] pages, string directory, Dictionary<string, Item[]>? cache,
+        CancellationToken ct, PageReader? reader = null, byte[]? forkIds = null)
     {
         using var local = reader == null ? new PageReader(this) : null;
         var list = new List<TreeEntry>();
         int start = FindParentStart(pages, directory);
+        int rowOffset = 0;
+        if (forkIds != null)
+            for (int k = 0; k < start; k++) rowOffset += pages[k].Count;
         for (int i = start; i < pages.Length; i++)
         {
             ct.ThrowIfCancellationRequested();
             var rows = cache != null && cache.TryGetValue(pages[i].Digest, out var cached)
                 ? cached
                 : ReadLeaf(pages[i], i == 0 ? null : pages[i - 1].Last, reader ?? local);
-            foreach (var row in rows)
+            for (int j = 0; j < rows.Length; j++)
             {
+                var row = rows[j];
                 int c = ReFS.PathComparer.Compare(Path.GetDirectoryName(row.Path), directory);
                 if (c > 0) return list;
-                if (c == 0) list.Add(row.Entry);
+                if (c == 0)
+                {
+                    var entry = row.Entry;
+                    if (forkIds != null)
+                    {
+                        var fid = new Guid(forkIds.AsSpan((rowOffset + j) * 16, 16));
+                        Guid? bound = fid == Guid.Empty ? null : fid;
+                        if (entry.FileId != bound) entry = entry with { FileId = bound };
+                    }
+                    list.Add(entry);
+                }
             }
+            rowOffset += rows.Length;
         }
         return list;
     }
 
-    private Item? ReadRow(PageRoot root, string path, Dictionary<int, Item[]>? leafCache = null)
+    private Item? ReadRow(PageRoot root, string path, Dictionary<int, Item[]>? leafCache = null, bool applyForkIds = true, byte[]? forkIds = null)
     {
         int bucket = FindLeaf(root.Pages, path);
         if (bucket >= root.Pages.Length) return null;
@@ -492,7 +674,24 @@ public sealed partial class SnapshotStore
         {
             int mid = lo + ((hi - lo) >> 1);
             int cmp = CompareNames(rows[mid].Path, path);
-            if (cmp == 0) return rows[mid];
+            if (cmp == 0)
+            {
+                var found = rows[mid];
+                if (applyForkIds && root.ForkIdsLength > 0)
+                {
+                    if (forkIds == null)
+                    {
+                        using var scan = new PageReader(this);
+                        forkIds = ReadForkIds(root, scan)!;
+                    }
+                    int rowIndex = mid;
+                    for (int k = 0; k < bucket; k++) rowIndex += root.Pages[k].Count;
+                    var fid = new Guid(forkIds.AsSpan(rowIndex * 16, 16));
+                    Guid? bound = fid == Guid.Empty ? null : fid;
+                    if (found.Entry.FileId != bound) found = found with { Entry = found.Entry with { FileId = bound } };
+                }
+                return found;
+            }
             if (cmp < 0) lo = mid + 1; else hi = mid - 1;
         }
         return null;
@@ -511,7 +710,7 @@ public sealed partial class SnapshotStore
         if (directory != "")
         {
             directory = ReFS.CheckedRelative(directory);
-            if (ReadRow(root, directory)?.Entry.Kind != EntryKind.Directory) throw new DirectoryNotFoundException(directory);
+            if (ReadRow(root, directory, applyForkIds: false)?.Entry.Kind != EntryKind.Directory) throw new DirectoryNotFoundException(directory);
         }
         if (after != null)
         {
@@ -521,17 +720,34 @@ public sealed partial class SnapshotStore
         }
         var rows = new List<TreeEntry>();
         using var scan = new PageReader(this);
+        byte[]? forkIds = ReadForkIds(root, scan);
         int start = after == null ? FindParentStart(root.Pages, directory) : FindLeaf(root.Pages, after);
+        int rowOffset = 0;
+        if (forkIds != null)
+            for (int k = 0; k < start; k++) rowOffset += root.Pages[k].Count;
         for (int i = start; i < root.Pages.Length; i++)
         {
             ct.ThrowIfCancellationRequested();
-            foreach (var row in ReadLeaf(root.Pages[i], i == 0 ? null : root.Pages[i - 1].Last, scan))
+            var leaf = ReadLeaf(root.Pages[i], i == 0 ? null : root.Pages[i - 1].Last, scan);
+            for (int j = 0; j < leaf.Length; j++)
             {
+                var row = leaf[j];
                 int c = ReFS.PathComparer.Compare(Path.GetDirectoryName(row.Path), directory);
                 if (c > 0) return Finish();
-                if (c == 0 && ReFS.PathComparer.Compare(row.Path, after) > 0) rows.Add(row.Entry);
+                if (c == 0 && ReFS.PathComparer.Compare(row.Path, after) > 0)
+                {
+                    var entry = row.Entry;
+                    if (forkIds != null)
+                    {
+                        var fid = new Guid(forkIds.AsSpan((rowOffset + j) * 16, 16));
+                        Guid? bound = fid == Guid.Empty ? null : fid;
+                        if (entry.FileId != bound) entry = entry with { FileId = bound };
+                    }
+                    rows.Add(entry);
+                }
                 if (rows.Count > count) return Finish();
             }
+            rowOffset += leaf.Length;
         }
         return Finish();
 
@@ -560,6 +776,8 @@ public sealed partial class SnapshotStore
             ct.ThrowIfCancellationRequested();
             _ = scan.Read(page.Owner, page.Offset, page.Length, page.Digest);
         }
+        if (root.ForkIdsLength > 0)
+            _ = scan.Read(root.Header.Id, root.ForkIdsOffset, root.ForkIdsLength, root.ForkIdsDigest!);
         _ = scan.Read(root.Header.Id, root.DirsOffset, root.DirsLength, root.DirsDigest);
     }
 
@@ -578,13 +796,19 @@ public sealed partial class SnapshotStore
         using var access = Enter(default);
         EnsureAvailable(id);
         var root = ReadRoot(id, default);
+        byte[]? forkIds = null;
+        if (root.ForkIdsLength > 0)
+        {
+            using var scan = new PageReader(this);
+            forkIds = ReadForkIds(root, scan);
+        }
         var pages = new Dictionary<int, Item[]>();
         var items = new Item[paths.Length];
         var entries = new TreeEntry[paths.Length];
         for (int i = 0; i < paths.Length; i++)
         {
             string path = ReFS.CheckedRelative(paths[i]);
-            if (ReadRow(root, path, pages) is not { Entry.Kind: EntryKind.File, Owner: not null } item ||
+            if (ReadRow(root, path, pages, applyForkIds: true, forkIds) is not { Entry.Kind: EntryKind.File, Owner: not null } item ||
                 !IsDirectory(root, Path.GetDirectoryName(path)!, pages))
                 throw new FileNotFoundException("Expected regular file under a real directory.", path);
             entries[i] = item.Entry;
@@ -656,7 +880,7 @@ public sealed partial class SnapshotStore
     {
         cache ??= [];
         for (string? path = directory; !string.IsNullOrEmpty(path); path = Path.GetDirectoryName(path))
-            if (ReadRow(root, path, cache)?.Entry.Kind != EntryKind.Directory) return false;
+            if (ReadRow(root, path, cache, applyForkIds: false)?.Entry.Kind != EntryKind.Directory) return false;
         return true;
     }
 
@@ -667,7 +891,9 @@ public sealed partial class SnapshotStore
         EnsureAvailable(id);
         var root = ReadRoot(id, ct);
         if (!IsDirectory(root, normalized)) throw new DirectoryNotFoundException(directory);
-        var list = CollectDirectChildren(root.Pages, normalized, null, ct);
+        using var scan = new PageReader(this);
+        byte[]? forkIds = ReadForkIds(root, scan);
+        var list = CollectDirectChildren(root.Pages, normalized, null, ct, scan, forkIds);
         list.Sort(static (a, b) => string.CompareOrdinal(a.RelativePath, b.RelativePath));
         entries = list.ToArray();
         return true;
@@ -685,7 +911,9 @@ public sealed partial class SnapshotStore
                 $"{pinned.Branch} {pinned.Generation} {pinned.Source} {pinned.Stamp} instead of " +
                 $"{snapshot.Branch} {snapshot.Generation} {snapshot.Source} {snapshot.Stamp}. Restart the query from its first page.");
         if (!IsDirectory(root, directory)) throw new DirectoryNotFoundException(directory.Length == 0 ? "/" : directory);
-        var list = CollectDirectChildren(root.Pages, directory, null, ct);
+        using var scan = new PageReader(this);
+        byte[]? forkIds = ReadForkIds(root, scan);
+        var list = CollectDirectChildren(root.Pages, directory, null, ct, scan, forkIds);
         var ordered = list.ToArray();
         Array.Sort(ordered, static (left, right) => string.CompareOrdinal(left.RelativePath, right.RelativePath));
         int start = 0;
@@ -724,13 +952,32 @@ public sealed partial class SnapshotStore
         }
 
         using var scan = new PageReader(this);
+        byte[]? forkIds = ReadForkIds(root, scan);
+        int[]? bucketOffsets = null;
+        if (forkIds != null)
+        {
+            bucketOffsets = new int[root.Pages.Length];
+            int acc = 0;
+            for (int k = 0; k < root.Pages.Length; k++) { bucketOffsets[k] = acc; acc += root.Pages[k].Count; }
+        }
+        TreeEntry Overlay(TreeEntry entry, int bucket, int rowIdx)
+        {
+            if (forkIds == null) return entry;
+            var fid = new Guid(forkIds.AsSpan((bucketOffsets![bucket] + rowIdx) * 16, 16));
+            Guid? bound = fid == Guid.Empty ? null : fid;
+            return entry.FileId == bound ? entry : entry with { FileId = bound };
+        }
         if (fullScan)
         {
             for (int i = 0; i < root.Pages.Length; i++)
             {
                 ct.ThrowIfCancellationRequested();
-                foreach (var row in ReadLeaf(root.Pages[i], i == 0 ? null : root.Pages[i - 1].Last, scan))
-                    if (predicate(row.Entry)) found.Add(row.Entry);
+                var rows = ReadLeaf(root.Pages[i], i == 0 ? null : root.Pages[i - 1].Last, scan);
+                for (int j = 0; j < rows.Length; j++)
+                {
+                    var entry = Overlay(rows[j].Entry, i, j);
+                    if (predicate(entry)) found.Add(entry);
+                }
             }
             return;
         }
@@ -746,7 +993,7 @@ public sealed partial class SnapshotStore
             // Check prefix itself and every ancestor directory (directories pass PathSelection when a descendant can match).
             for (string? anc = prefix; !string.IsNullOrEmpty(anc); anc = Path.GetDirectoryName(anc))
             {
-                var ancItem = ReadRow(root, anc, leafCache);
+                var ancItem = ReadRow(root, anc, leafCache, applyForkIds: forkIds != null, forkIds);
                 if (ancItem != null) Consider(ancItem.Entry);
             }
             // Scan direct children (parent == prefix) and, when not directOnly, descendants (parent starts with prefix + sep).
@@ -761,11 +1008,12 @@ public sealed partial class SnapshotStore
                 ct.ThrowIfCancellationRequested();
                 if (!leafCache.TryGetValue(i, out var rows))
                     leafCache[i] = rows = ReadLeaf(root.Pages[i], i == 0 ? null : root.Pages[i - 1].Last, scan);
-                foreach (var row in rows)
+                for (int j = 0; j < rows.Length; j++)
                 {
+                    var row = rows[j];
                     int c = ReFS.PathComparer.Compare(Path.GetDirectoryName(row.Path), dir);
                     if (c > 0) goto DoneDirect;
-                    if (c == 0) Consider(row.Entry);
+                    if (c == 0) Consider(Overlay(row.Entry, i, j));
                 }
             }
         DoneDirect:
@@ -778,11 +1026,12 @@ public sealed partial class SnapshotStore
                 ct.ThrowIfCancellationRequested();
                 if (!leafCache.TryGetValue(i, out var rows))
                     leafCache[i] = rows = ReadLeaf(root.Pages[i], i == 0 ? null : root.Pages[i - 1].Last, scan);
-                foreach (var row in rows)
+                for (int j = 0; j < rows.Length; j++)
                 {
+                    var row = rows[j];
                     string parent = Path.GetDirectoryName(row.Path)!;
                     if (ReFS.PathComparer.Compare(parent, subEnd) >= 0) return;
-                    if (ReFS.PathComparer.Compare(parent, subStart) >= 0) Consider(row.Entry);
+                    if (ReFS.PathComparer.Compare(parent, subStart) >= 0) Consider(Overlay(row.Entry, i, j));
                 }
             }
         }

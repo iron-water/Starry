@@ -1,12 +1,15 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
-using System.Security.AccessControl;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using FuFuReFS.Store;
 using Microsoft.Win32.SafeHandles;
 
 namespace FuFuReFS.Client;
+
+[JsonSerializable(typeof(PrivateDirectories.Registration))]
+internal partial class ClientJsonContext : JsonSerializerContext;
 
 // SnapshotStore.CheckRoot requires disjoint trees. One exclusive registration IN the store
 // binds a fixed sibling and both of its subdirectories by volume and file identity. Never
@@ -20,7 +23,7 @@ internal sealed class PrivateDirectories : IDisposable
     internal string Trash => Path.Combine(Root, "reclaims");
     private readonly List<SafeFileHandle> pins = [];
     private readonly List<(string Path, FileId Identity)> guarded = [];
-    private readonly record struct Registration(FileId Store, FileId Home, FileId Work, FileId Pool);
+    internal readonly record struct Registration(FileId Store, FileId Home, FileId Work, FileId Pool);
     [StructLayout(LayoutKind.Sequential)]
     internal readonly record struct FileId(ulong Volume, Guid Id);
 
@@ -70,7 +73,7 @@ internal sealed class PrivateDirectories : IDisposable
             try
             {
                 using var file = Open(record, false, OpenExisting, FileShare.Read);
-                known = Read<Registration>(file);
+                known = ReadRegistration(file);
             }
             catch (Win32Exception ex) when (ex.NativeErrorCode == 2) { }
 
@@ -80,7 +83,7 @@ internal sealed class PrivateDirectories : IDisposable
             if (known == null)
             {
                 using var file = Open(record, false, CreateNew, FileShare.None);
-                RandomAccess.Write(file, JsonSerializer.SerializeToUtf8Bytes(actual), 0);
+                RandomAccess.Write(file, JsonSerializer.SerializeToUtf8Bytes(actual, ClientJsonContext.Default.Registration), 0);
                 RandomAccess.FlushToDisk(file);
             }
             Pin(Trash, disposition: OpenOrCreate);
@@ -92,19 +95,16 @@ internal sealed class PrivateDirectories : IDisposable
     {
         // Do not change permissions on the registered store or any existing object.
         string label = owner.Elevated == 0 ? "" : "S:(ML;OICI;NW;;;HI)";
-        var acl = new RawSecurityDescriptor($"D:P(A;OICI;FA;;;{owner.User.Value})" + label);
-        byte[] bytes = new byte[acl.BinaryLength];
-        acl.GetBinaryForm(bytes, 0);
-        return bytes;
+        return PipeIdentity.SecurityDescriptorFromSddl($"D:P(A;OICI;FA;;;{owner.UserSid})" + label);
     }
 
-    private static T Read<T>(SafeFileHandle handle)
+    private static Registration ReadRegistration(SafeFileHandle handle)
     {
         long length = RandomAccess.GetLength(handle);
         if (length is <= 0 or > 4096) throw new InvalidDataException("Invalid registration length.");
         byte[] bytes = new byte[(int)length];
         if (RandomAccess.Read(handle, bytes, 0) != bytes.Length) throw new EndOfStreamException();
-        return JsonSerializer.Deserialize<T>(bytes) ?? throw new InvalidDataException("Invalid registration.");
+        return JsonSerializer.Deserialize(bytes, ClientJsonContext.Default.Registration);
     }
 
     private FileId Pin(string path, byte[]? security = null, uint disposition = OpenExisting)

@@ -7,8 +7,8 @@ public sealed partial class WarmPool
 {
     // The signed document contains identities only. Never deserialize a path, index or payload
     // from the private directory. A fresh, verified generation supplies the canonical slot order.
-    private sealed record RestartTree(Guid Root, byte[] Ids);
-    private sealed record RestartDocument(int Version, Guid Store, Guid Parent, Guid Pool, string Branch,
+    internal sealed record RestartTree(Guid Root, byte[] Ids);
+    internal sealed record RestartDocument(int Version, Guid Store, Guid Parent, Guid Pool, string Branch,
         GenerationId Head, Guid HeadFile, string Policy, string RootHash, UsnCursor Cursor, RestartTree[] Trees);
     private const int MaxRestartBytes = 32 << 20;
 
@@ -64,7 +64,7 @@ public sealed partial class WarmPool
             throw new InvalidDataException("Stale pool head.");
         var document = new RestartDocument(1, owner.Store, owner.Parent, owner.Pool, branch, head, headFile,
             store.Options.PolicyVersion, digest!, journal.Cursor, trees.ToArray());
-        byte[] body = JsonSerializer.SerializeToUtf8Bytes(document);
+        byte[] body = JsonSerializer.SerializeToUtf8Bytes(document, StoreJsonContext.Default.RestartDocument);
         if (body.Length > MaxRestartBytes - 32) throw new InvalidDataException("Restart proof exceeds its budget.");
         byte[] signingKey = RandomNumberGenerator.GetBytes(32);
         try
@@ -85,7 +85,7 @@ public sealed partial class WarmPool
         if (owner.SigningKey == null || signed.Length <= 32 || !CryptographicOperations.FixedTimeEquals(
             signed.AsSpan(0, 32), HMACSHA256.HashData(owner.SigningKey, signed.AsSpan(32))))
             throw new InvalidDataException("Invalid restart signature.");
-        var saved = JsonSerializer.Deserialize<RestartDocument>(signed.AsSpan(32));
+        var saved = JsonSerializer.Deserialize(signed.AsSpan(32), StoreJsonContext.Default.RestartDocument);
         using var access = store.Enter();
         if (saved is not { Version: 1, Trees.Length: > 0 } || saved.Store != owner.Store ||
             saved.Parent != owner.Parent || saved.Pool != owner.Pool || saved.Branch != branch ||

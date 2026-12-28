@@ -229,7 +229,7 @@ public static partial class LocalBackup
         {
             string path = Path.Combine("pins", generation.Key + ".json");
             if (!paths.Add(path)) continue;
-            using var pin = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(generation));
+            using var pin = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(generation, StoreJsonContext.Default.GenerationId));
             var receipt = chunks.Put(pin, ct);
             newBytes = checked(newBytes + receipt.NewBytes);
             metadata.Add(new(path, CanonicalReceipt(receipt), DateTime.UtcNow.Ticks, 0));
@@ -293,7 +293,7 @@ public static partial class LocalBackup
         var manifest = unsigned with { Digest = ContentDigest(unsigned) };
         AtomicFiles.Write(SnapshotPath(root, id), stream =>
         {
-            JsonSerializer.Serialize(stream, manifest);
+            JsonSerializer.Serialize(stream, manifest, StoreJsonContext.Default.LocalBackupSnapshot);
             if (stream.Position > MaxManifestBytes) throw new NotSupportedException("Local backup manifest too large.");
             ct.ThrowIfCancellationRequested();
         }, overwrite: false);
@@ -476,7 +476,7 @@ public static partial class LocalBackup
         {
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             if (stream.Length is <= 0 or > MaxManifestBytes) throw new InvalidDataException("Invalid local backup manifest size.");
-            manifest = JsonSerializer.Deserialize<LocalBackupSnapshot>(stream);
+            manifest = JsonSerializer.Deserialize(stream, StoreJsonContext.Default.LocalBackupSnapshot);
         }
         catch (JsonException e)
         {

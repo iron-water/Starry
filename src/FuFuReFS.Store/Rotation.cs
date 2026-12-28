@@ -323,7 +323,7 @@ internal static class Rotation
         if (!File.Exists(path)) return null;
         ReFS.NoLinks(path);
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-        RotationState state = JsonSerializer.Deserialize<RotationState>(stream) ??
+        RotationState state = JsonSerializer.Deserialize(stream, StoreJsonContext.Default.RotationState) ??
             throw new InvalidDataException("Invalid rotation state: " + path);
         if (state.Version != StateVersion || string.IsNullOrEmpty(state.Token) || state.Files is null)
             throw new InvalidDataException("Unsupported rotation state: " + path);
@@ -331,7 +331,7 @@ internal static class Rotation
     }
 
     private static void Save(string path, RotationState state) =>
-        AtomicFiles.Write(path, stream => JsonSerializer.Serialize(stream, state));
+        AtomicFiles.Write(path, stream => JsonSerializer.Serialize(stream, state, StoreJsonContext.Default.RotationState));
 
     /// <summary>
     /// Takes the private lock without a fixed deadline: a rotation may legitimately copy a large file while

@@ -20,6 +20,7 @@ try
     CompactConcurrencyChecks.Run(Path.Combine(root, "compact-concurrency"));
     CompactStructureChecks.Run(Path.Combine(root, "compact-structure"));
     PageIntegrityChecks.Run(Path.Combine(root, "page-integrity"));
+    BatchReadStoreChecks.Run(Path.Combine(root, "batch-read"));
     PagedQueryChecks.Run(Path.Combine(root, "paged-queries"));
     MergePolicyChecks.Run(Path.Combine(root, "policy-merge"));
     MergeSessionChecks.Run(Path.Combine(root, "merge-session"));

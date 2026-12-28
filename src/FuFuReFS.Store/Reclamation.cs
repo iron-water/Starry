@@ -36,7 +36,7 @@ public sealed partial class Workspace
 
 public sealed partial class SnapshotStore
 {
-    private sealed record Intent(string Root, Guid Identity, long Bytes, string? Failure = null);
+    internal sealed record Intent(string Root, Guid Identity, long Bytes, string? Failure = null);
     private string Trash => Path.Combine(Root, "reclaims");
     private readonly object reclaimGate = new();
     private Task<IReadOnlyList<string>>? sweep;

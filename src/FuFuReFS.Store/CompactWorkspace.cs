@@ -51,7 +51,7 @@ public sealed partial class SnapshotStore
 /// instead of ever exposing a partial draft.</remarks>
 public sealed class CompactWorkspace
 {
-    private sealed record Draft(string Format, string Store, string Branch, GenerationId Basis, CompactEntry[] Changes,
+    internal sealed record Draft(string Format, string Store, string Branch, GenerationId Basis, CompactEntry[] Changes,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CompactOperation[]? Operations = null);
 
     private sealed record StructuralNode(string Path, EntryKind Kind, EntryPolicy Policy, string? BasisPath, TreeEntry? BasisEntry);
@@ -114,7 +114,7 @@ public sealed class CompactWorkspace
             file.ReadExactly(digest);
             if (!SHA256.HashData(file).AsSpan().SequenceEqual(digest)) throw new InvalidDataException("Invalid compact draft checksum.");
             file.Position = 32;
-            draft = JsonSerializer.Deserialize<Draft>(file);
+            draft = JsonSerializer.Deserialize(file, StoreJsonContext.Default.Draft);
             token = Convert.ToHexString(digest);
         }
         catch (EndOfStreamException e) { throw new InvalidDataException("Truncated compact draft.", e); }
@@ -169,7 +169,7 @@ public sealed class CompactWorkspace
     {
         var values = entries.OrderBy(x => x.Path, StringComparer.Ordinal).ToArray();
         var ops = operations.Count == 0 ? null : operations.ToArray();
-        var data = JsonSerializer.SerializeToUtf8Bytes(new Draft(Format, store.Root, Branch, Basis, values, ops));
+        var data = JsonSerializer.SerializeToUtf8Bytes(new Draft(Format, store.Root, Branch, Basis, values, ops), StoreJsonContext.Default.Draft);
         var digest = SHA256.HashData(data);
         ct.ThrowIfCancellationRequested();
         AtomicFiles.Write(Pointer, file => { file.Write(digest); file.Write(data); }, publish: CompactPointer.Publish);
