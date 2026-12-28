@@ -58,7 +58,7 @@ public sealed partial class SnapshotStore
             {
                 try
                 {
-                    using var journal = new ChangeJournal(root);
+                    using var journal = store.Options.OpenJournal(root);
                     bool changed = false;
                     int records = journal.Read(cursor, (c, _) =>
                     {

@@ -256,7 +256,7 @@ public sealed partial class SnapshotStore
     }
 
     // Staging keeps partial generations invisible. Only explicit history truncation rewrites a published v2 manifest.
-    private byte[] Save(Revision revision, string root, CancellationToken ct, ParallelCapture? parallel)
+    private byte[] Save(Revision revision, string root, CancellationToken ct, ParallelCapture? parallel, int entryCount)
     {
         // Aliases in this generation name the canonical file via OwnerPath. Write it exactly once.
         var files = revision.Updates.Where(i => i.Owner == revision.Id && i.OwnerPath == null && parallel?.Prepared(i) != true).ToArray();
@@ -269,7 +269,7 @@ public sealed partial class SnapshotStore
 
             SaveFiles(root, stage, files, overlap ? workers - 1 : workers, meter, ct);
             return revision;
-        }, ct, parallel, overlap ? revision : null) ?? throw new InvalidOperationException("Checkpoint did not produce a manifest.");
+        }, ct, parallel, overlap ? revision : null, entryCount) ?? throw new InvalidOperationException("Checkpoint did not produce a manifest.");
     }
 
     private void SaveFiles(string root, string stage, Item[] files, int workers, PhaseMeter? meter, CancellationToken ct)
@@ -361,7 +361,7 @@ public sealed partial class SnapshotStore
     }
 
     private byte[]? Stage(GenerationId id, Func<string, Revision?> build, CancellationToken ct,
-        ParallelCapture? parallel = null, Revision? ready = null)
+        ParallelCapture? parallel = null, Revision? ready = null, long? entryCount = null)
     {
         string path = Generation(id), stage = path + ".building";
         ReFS.NoLinks(Path.GetDirectoryName(stage)!);
@@ -403,6 +403,8 @@ public sealed partial class SnapshotStore
             digest ??= WriteManifest(manifest, revision);
             ct.ThrowIfCancellationRequested();
             Directory.Move(stage, path);
+            // Only a full revision (including a merge) carries every effective name in Updates.
+            MaintainPageIndex(revision, digest, revision.StorageParent == null ? revision.Updates.LongLength : entryCount, ct);
             return digest;
         }
         finally { if (Directory.Exists(stage)) ReFS.DeleteDirectory(stage); }

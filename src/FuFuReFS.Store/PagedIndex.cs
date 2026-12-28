@@ -18,7 +18,7 @@ public sealed partial class SnapshotStore
     private const int LeafCount = 256;
     private const int PageFormat = 2;
     private const int BinaryPageFormat = 3;
-    internal const int BinaryPageThreshold = 1024;
+    internal const int BinaryPageThreshold = 1_000;
     private sealed record Fence(string Last, string Digest, int Count);
     private sealed record PageRoot(int Format, long Count, ManifestStamp[] Proof, Fence[] Pages)
     {
@@ -105,10 +105,20 @@ public sealed partial class SnapshotStore
         if (Convert.ToHexString(SHA256.HashData(bytes)) != digest) throw new InvalidDataException("Damaged page.");
         return bytes;
     }
-    private PageRoot? TryRoot(GenerationId id, CancellationToken ct)
+    private bool CanReadPageIndex(GenerationId id)
+    {
+        if (!Options.UsePageIndex) return false;
+        // Small warm reads take the existing memory path. On reopen, a missing page file also
+        // skips the extra GC lease and availability check before the ordinary manifest read.
+        if (Options.AutoPageIndex && readView is { } view && view.Chain[0].Id == id &&
+            (view.State?.Items.Count ?? view.Tip?.Updates.Length) is < BinaryPageThreshold) return false;
+        return File.Exists(RootFile(id));
+    }
+
+    private PageRoot? TryRoot(GenerationId id, CancellationToken ct, bool forBuild = false)
     {
         string file = RootFile(id);
-        if (!File.Exists(file)) return null;
+        if (forBuild && !File.Exists(file)) return null;
         var body = PageBytes(file, null);
         var root = PagedIndexBinary.IsBinaryRoot(body)
             ? PagedIndexBinary.DecodeRoot(body)
@@ -131,6 +141,7 @@ public sealed partial class SnapshotStore
             count += fence.Count;
         }
         if (count != root.Count || root.FileCount > root.Count) throw new InvalidDataException("Truncated page index.");
+        if (!forBuild && Options.AutoPageIndex && count < BinaryPageThreshold) return null;
         return Matches(root.Proof, ct) ? root : null;
     }
     // The caller passes the previous fence, so a leaf owns exactly the range (before, Last]. Strict ordering
@@ -171,6 +182,15 @@ public sealed partial class SnapshotStore
     private static bool PageMiss(Exception error) => error is IOException or InvalidDataException or UnauthorizedAccessException
         or JsonException or ArgumentException;
 
+    // Stage already holds the GC lease. Use the exact revision and digest just written together,
+    // avoiding a second decode of the new manifest. Readers still verify the entire proof on disk.
+    private void MaintainPageIndex(Revision tip, byte[] digest, long? entryCount, CancellationToken ct)
+    {
+        if (!Options.AutoPageIndex || entryCount is not >= BinaryPageThreshold) return;
+        try { BuildPageIndexCore(tip, [new(tip.Id, digest)], binary: true, ct); }
+        catch (Exception e) when (PageMiss(e)) { } // Cache I/O must not prevent publication.
+    }
+
     /// <summary>Build an optional index over the verified generation. If the direct storage parent has an
     /// index, only touched leaves are decoded and replaced. Fork identity vectors require a full rebuild.</summary>
     public PageIndexReport BuildPageIndex(GenerationId generation, CancellationToken ct = default) =>
@@ -179,25 +199,29 @@ public sealed partial class SnapshotStore
     internal PageIndexReport BuildPageIndex(GenerationId generation, bool? binary, CancellationToken ct = default)
     {
         using var access = Enter(ct);
-        ReFS.PrivateDirectory(PageArea);
         var proof = new List<ManifestStamp>();
         var tip = ReadManifest(generation, false, out _, proof);
+        return BuildPageIndexCore(tip, proof, binary, ct);
+    }
+
+    private PageIndexReport BuildPageIndexCore(Revision tip, List<ManifestStamp> proof, bool? binary, CancellationToken ct)
+    {
+        ReFS.PrivateDirectory(PageArea);
+        var generation = tip.Id;
         // The manifest is authoritative input, so a malformed update fails the build here instead of being
         // mistaken for a damaged cache and replayed a second way.
-        var changes = new List<(string Name, Item? Item)>(tip.Updates.Length + tip.Removed.Length);
-        foreach (string removed in tip.Removed) changes.Add((ReFS.CheckedRelative(removed), null));
+        foreach (string removed in tip.Removed) _ = ReFS.CheckedRelative(removed);
         foreach (var item in tip.Updates)
         {
             ValidateItem(item);
             TreeManifest.ValidateMetadata(item.Entry, hashContents: true);
-            changes.Add((item.Path, item));
         }
         PageRoot? parent = null;
         if (tip.StorageParent is { } prior && tip.Fork == null)
         {
             try
             {
-                var candidate = TryRoot(prior, ct);
+                var candidate = TryRoot(prior, ct, forBuild: true);
                 if (candidate != null && (binary == null || binary.Value == (candidate.Format == BinaryPageFormat)))
                     parent = candidate;
             }
@@ -222,7 +246,9 @@ public sealed partial class SnapshotStore
                 useBinary = parent.Format == BinaryPageFormat;
                 if (parent.DirsDigest != null) dirHashes = ReadDirHashes(parent.DirsDigest);
                 var groups = new Dictionary<int, Dictionary<string, Item?>>();
-                foreach (var (name, item) in changes)
+                foreach (var removed in tip.Removed) AddChange(removed, null);
+                foreach (var item in tip.Updates) AddChange(item.Path, item);
+                void AddChange(string name, Item? item)
                 {
                     ct.ThrowIfCancellationRequested();
                     int bucket = Math.Min(FindLeaf(parent.Pages, name), parent.Pages.Length - 1);
@@ -392,7 +418,7 @@ public sealed partial class SnapshotStore
 
     private Item? ReadOne(GenerationId id, string path, CancellationToken ct)
     {
-        if (Options.UsePageIndex)
+        if (CanReadPageIndex(id))
         {
             try
             {
@@ -425,7 +451,7 @@ public sealed partial class SnapshotStore
         var rows = new List<TreeEntry>();
         try
         {
-            if (TryRoot(generation, ct) is { } root)
+            if (CanReadPageIndex(generation) && TryRoot(generation, ct) is { } root)
             {
                 int start = FindLeaf(root.Pages, after ?? Path.Combine(directory, "\u0001"));
                 for (int i = start; i < root.Pages.Length; i++)
@@ -459,7 +485,7 @@ public sealed partial class SnapshotStore
 
     internal bool TryValidateIndexedGeneration(GenerationId id, CancellationToken ct)
     {
-        if (!Options.UsePageIndex) return false;
+        if (!CanReadPageIndex(id)) return false;
         EnsureAvailable(id);
         try { return TryRoot(id, ct) != null; }
         catch (Exception e) when (PageMiss(e)) { return false; }
@@ -467,7 +493,7 @@ public sealed partial class SnapshotStore
 
     internal WorkspaceQuerySnapshot? TryPagedSnapshot(GenerationId id, string branch, CancellationToken ct)
     {
-        if (!Options.UsePageIndex) return null;
+        if (!CanReadPageIndex(id)) return null;
         using var access = Enter(ct);
         EnsureAvailable(id);
         try
@@ -504,7 +530,7 @@ public sealed partial class SnapshotStore
     {
         resolvedSnapshot = null;
         resolvedEntry = null;
-        if (!Options.UsePageIndex) return null;
+        if (!CanReadPageIndex(id)) return null;
         string relative = ReFS.CheckedRelative(path);
         var access = Enter(ct);
         bool transfer = false;
@@ -557,7 +583,7 @@ public sealed partial class SnapshotStore
     internal bool TryPagedListDirectory(GenerationId id, string directory, CancellationToken ct, out IReadOnlyList<TreeEntry> entries)
     {
         entries = [];
-        if (!Options.UsePageIndex) return false;
+        if (!CanReadPageIndex(id)) return false;
         string normalized = directory == "" ? "" : ReFS.CheckedRelative(directory);
         using var access = Enter(ct);
         EnsureAvailable(id);
@@ -596,7 +622,7 @@ public sealed partial class SnapshotStore
         WorkspaceQuerySnapshot? pinned, string parameters, CancellationToken ct, out WorkspaceDirectoryPage? page)
     {
         page = null;
-        if (!Options.UsePageIndex) return false;
+        if (!CanReadPageIndex(id)) return false;
         using var access = Enter(ct);
         EnsureAvailable(id);
         PageRoot? root;
@@ -735,7 +761,7 @@ public sealed partial class SnapshotStore
     internal bool TryPagedGlob(GenerationId id, string pattern, PathSelection filter, CancellationToken ct, out IReadOnlyList<TreeEntry> matches)
     {
         matches = [];
-        if (!Options.UsePageIndex) return false;
+        if (!CanReadPageIndex(id)) return false;
         using var access = Enter(ct);
         EnsureAvailable(id);
         try
@@ -756,7 +782,7 @@ public sealed partial class SnapshotStore
         CancellationToken ct, out WorkspaceGlobPage? page)
     {
         page = null;
-        if (!Options.UsePageIndex) return false;
+        if (!CanReadPageIndex(id)) return false;
         using var access = Enter(ct);
         EnsureAvailable(id);
         PageRoot? root;

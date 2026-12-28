@@ -178,23 +178,43 @@ internal static unsafe class Native
     [DllImport("ntdll.dll", ExactSpelling = true)]
     private static extern int RtlNtStatusToDosError(int status);
 
-    internal static SafeFileHandle OpenStoreFile(string longPath, bool create = false) =>
-        OpenStoreFile(longPath, create, out _);
-
-    internal static SafeFileHandle OpenStoreFile(string longPath, bool create, out FileAttributes attributes)
+    internal static SafeFileHandle OpenStoreFile(string longPath, bool create = false)
     {
-        var native = TryStorePath(longPath, create, directory: false, out attributes);
+        var native = TryStorePath(longPath, create, directory: false);
         if (native != null) return native;
         ReFS.NoLinks(create ? Path.GetDirectoryName(longPath)! : longPath);
-        if (create) return CreateNewWrite(longPath);
-        var file = OpenRead(longPath);
-        try { attributes = File.GetAttributes(file); return file; }
+        return create ? CreateNewWrite(longPath) : OpenRead(longPath);
+    }
+
+    // Read the EOF and the seal on the same synchronous, writer-denying handle used for the payload.
+    internal static SafeFileHandle OpenStoreFile(string longPath, out FileAttributes attributes, out long length)
+    {
+        var file = OpenStoreFile(longPath);
+        try
+        {
+            const int fileNetworkOpenInformation = 34;
+            int status = NtQueryInformationFile(file, out var io, out var info, sizeof(NetworkOpenInfo), fileNetworkOpenInformation);
+            if (status == 0 && io.Information >= 52) // through FileAttributes, excluding trailing padding
+            {
+                attributes = info.Attributes;
+                length = info.EndOfFile;
+            }
+            else if (status == 0 || RtlNtStatusToDosError(status) is 1 or 50 or 87 or 120 or 124)
+            {
+                attributes = File.GetAttributes(file);
+                length = GetFileSize(file);
+            }
+            else throw IoError(RtlNtStatusToDosError(status), longPath);
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("Root paths must not pass through links: " + longPath);
+            return file;
+        }
         catch { file.Dispose(); throw; }
     }
 
     internal static SafeFileHandle OpenStoreDirectory(string path)
     {
-        var native = TryStorePath(LongPath(path), create: false, directory: true, out _);
+        var native = TryStorePath(LongPath(path), create: false, directory: true);
         if (native != null) return native;
         ReFS.NoLinks(path);
         return OpenDirectoryList(path);
@@ -202,14 +222,12 @@ internal static unsafe class Native
 
     internal static bool TryEnsureStoreDirectory(string path)
     {
-        using var handle = TryStorePath(LongPath(path), create: true, directory: true, out _);
+        using var handle = TryStorePath(LongPath(path), create: true, directory: true);
         return handle != null;
     }
 
-    private static SafeFileHandle? TryStorePath(string longPath, bool create, bool directory, out FileAttributes attributes,
-        bool delete = false)
+    private static SafeFileHandle? TryStorePath(string longPath, bool create, bool directory, bool delete = false)
     {
-        attributes = default;
         if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17763) && longPath.Length is > 7 and < 32767 &&
             longPath.StartsWith(@"\\?\", StringComparison.Ordinal) && char.IsAsciiLetter(longPath[4]) &&
             longPath[5] == ':' && longPath[6] == '\\')
@@ -238,10 +256,12 @@ internal static unsafe class Native
                     FileAttributeNormal, share, disposition, synchronous | (directory ? directoryOnly : sequential | nonDirectory), 0, 0);
                 if (status == 0)
                 {
-                    if (create && !directory) return handle;
+                    // OBJ_DONT_REPARSE guards every component. Regular file readers that need
+                    // metadata obtain it together with EOF. Keep the directory and delete checks.
+                    if (!directory && !delete) return handle;
                     try
                     {
-                        attributes = File.GetAttributes(handle);
+                        var attributes = File.GetAttributes(handle);
                         if ((attributes & FileAttributes.ReparsePoint) == 0) return handle;
                         throw new IOException("Root paths must not pass through links: " + longPath);
                     }
@@ -311,6 +331,46 @@ internal static unsafe class Native
     }
 
     internal static void SeekBegin(SafeFileHandle handle, long offset) => Check(SetFilePointerEx(handle, offset, out _, 0));
+
+    // NtCopyFileChunk is optional. A missing system call is process-wide; a volume rejecting
+    // a particular copy is not. Never cache device errors across unrelated volume pairs.
+    private static volatile bool chunkAvailable = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22621);
+
+    [DllImport("ntdll", ExactSpelling = true)]
+    private static extern int NtCopyFileChunk(SafeFileHandle source, SafeFileHandle destination, nint completionEvent,
+        out IoStatusBlock io, uint count, ref long from, ref long to, nint sourceKey, nint destinationKey, uint flags);
+
+    [DllImport("kernel32", ExactSpelling = true, SetLastError = true)]
+    private static extern uint WaitForSingleObject(SafeFileHandle handle, uint milliseconds);
+
+    // Synchronous regular files only. A false return requires seeking before sequential I/O:
+    // even a rejected request need not leave either file pointer at its original position.
+    internal static bool TryCopyFileChunk(SafeFileHandle source, SafeFileHandle destination, long offset, int count, out int copied)
+    {
+        copied = 0;
+        if (!chunkAvailable) return false;
+        long from = offset, to = offset;
+        int status;
+        IoStatusBlock io;
+        try { status = NtCopyFileChunk(source, destination, 0, out io, (uint)count, ref from, ref to, 0, 0, 0); }
+        catch (EntryPointNotFoundException) { chunkAvailable = false; return false; }
+        if (status == 0x103) // STATUS_PENDING
+        {
+            Check(WaitForSingleObject(destination, uint.MaxValue) == 0);
+            status = (int)io.Status;
+        }
+        if (status != 0)
+        {
+            int error = RtlNtStatusToDosError(status);
+            if (error == 120) chunkAvailable = false; // ERROR_CALL_NOT_IMPLEMENTED
+            if (error is 1 or 17 or 50 or 87 or 120) return false;
+            if (error == 38) throw new EndOfStreamException("The source file changed while it was being copied.");
+            throw new Win32Exception(error);
+        }
+        if (io.Information == 0 || io.Information > (uint)count) throw new IOException("Invalid NtCopyFileChunk byte count.");
+        copied = (int)io.Information;
+        return true;
+    }
 
     internal static int ReadSequential(SafeFileHandle handle, byte[] buffer, int count)
     {
@@ -600,7 +660,7 @@ internal static unsafe class Native
     // retry by name if this filesystem cannot honor the guarded open or POSIX disposition.
     internal static void DeleteVerified(string path, Guid expected, bool directory)
     {
-        using var handle = TryStorePath(LongPath(path), false, directory, out _, delete: true);
+        using var handle = TryStorePath(LongPath(path), false, directory, delete: true);
         if (handle == null || expected == Guid.Empty || TryFileIdentity(handle) != expected)
             throw new IOException("Cannot confirm entry identity for repair: " + path);
         var disp = new FileDispositionInfoEx { Flags = DispositionDelete | DispositionPosix | DispositionIgnoreReadOnly };
@@ -962,6 +1022,11 @@ internal static unsafe class Native
     [StructLayout(LayoutKind.Sequential)] private struct IntegritySetInfo { public ushort ChecksumAlgorithm, Reserved; public uint Flags; }
     [StructLayout(LayoutKind.Sequential)] private struct SystemInfo { public uint OemId, PageSize; public nint MinApp, MaxApp, ActiveMask; public uint ProcessorCount, ProcessorType, AllocationGranularity; public ushort Level, Revision; }
     [StructLayout(LayoutKind.Sequential)] private struct FileBasicInfo { public long CreationTime, LastAccessTime, LastWriteTime, ChangeTime; public uint FileAttributes; }
+    [StructLayout(LayoutKind.Sequential)] private struct NetworkOpenInfo
+    {
+        public long CreationTime, LastAccessTime, LastWriteTime, ChangeTime, AllocationSize, EndOfFile;
+        public FileAttributes Attributes;
+    }
     [StructLayout(LayoutKind.Sequential)] private struct FileEndOfFileInfo { public long EndOfFile; }
     [StructLayout(LayoutKind.Sequential)] private struct FileAllocationInfo { public long AllocationSize; }
     [StructLayout(LayoutKind.Sequential)] private struct FileDispositionInfoEx { public uint Flags; }
@@ -1004,6 +1069,7 @@ internal static unsafe class Native
     [DllImport("kernel32", EntryPoint = "DeviceIoControl", ExactSpelling = true, SetLastError = true)] private static extern bool ReadFileUsnIo(SafeFileHandle h, uint code, ref ReadFileUsnDataInput input, int size, byte* output, int capacity, out uint written, nint overlapped);
     [DllImport("kernel32", EntryPoint = "DeviceIoControl", ExactSpelling = true, SetLastError = true)] private static extern bool WriteUsnCloseIo(SafeFileHandle h, uint code, nint input, int size, long* output, int capacity, out uint written, nint overlapped);
     [DllImport("kernel32", EntryPoint = "DeviceIoControl", ExactSpelling = true, SetLastError = true)] private static extern bool Reparse(SafeFileHandle h, uint code, byte* input, int size, byte* output, int capacity, out uint written, nint overlapped);
+    [DllImport("ntdll", ExactSpelling = true)] private static extern int NtQueryInformationFile(SafeFileHandle file, out IoStatusBlock io, out NetworkOpenInfo info, int length, int infoClass);
     [DllImport("ntdll", ExactSpelling = true)] private static extern int NtFlushBuffersFileEx(SafeFileHandle h, uint flags, nint parameters, uint parametersSize, IoStatusBlock* ioStatusBlock);
     [DllImport("kernel32", ExactSpelling = true)] private static extern void GetSystemInfo(out SystemInfo info);
     [DllImport("kernel32", ExactSpelling = true, SetLastError = true)] private static extern nint CreateFileMappingW(SafeFileHandle h, nint sa, uint protect, uint maxHi, uint maxLo, nint name);

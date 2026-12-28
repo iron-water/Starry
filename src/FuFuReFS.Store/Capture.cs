@@ -148,7 +148,7 @@ public sealed partial class SnapshotStore
         UsnCursor? next = null;
         try
         {
-            using var journal = new ChangeJournal(ReFS.Probe(root), Options.UseJournalNames);
+            using var journal = Options.OpenJournal(root);
             next = journal.Cursor;
             if (reason == null && rootId.HasValue && previous != null && priorRoot == rootId && priorCursor is { } since && !index.Ambiguous)
             {
@@ -451,7 +451,7 @@ public sealed partial class SnapshotStore
         if (metadata != null) revision = revision with { Commit = metadata };
         index.PendingIds = null;
         if (pipeline) parallel?.FinishImport(root, index, rootId, next, ct);
-        var digest = Save(revision, root, ct, parallel);
+        var digest = Save(revision, root, ct, parallel, index.Items.Count);
         if (Options.OwnerCapacity != 0) RememberSmallFiles(id, updates, ct);
         return new(revision, index, new(id, changed, incremental, records, reason)
             { SharedFiles = shared, HashedFiles = scan.HashedFiles, ReusedHashes = scan.ReusedHashes, ScannedDirectories = scan.ScannedDirectories },

@@ -1,6 +1,8 @@
 using System.Runtime.CompilerServices;
 using Microsoft.Win32.SafeHandles;
 [assembly: InternalsVisibleTo("FuFuReFS.Store")]
+[assembly: InternalsVisibleTo("FuFuReFS.Tests")]
+[assembly: InternalsVisibleTo("FuFuReFS.Store.Tests")]
 
 namespace FuFuReFS;
 

@@ -103,7 +103,7 @@ public sealed partial class Workspace
         recyclePool = pool;
         if ((binding.ForkSeed == null && previous?.InheritsIdentities != true) || binding.Identity == null || revision?.Cursor == null ||
             index?.PendingIds == null || index.Ambiguous || index.LinkCount != 0) return;
-        recycleProof = previous ?? new RecycleProof(revision, index, Store.Options.JournalScanLimit);
+        recycleProof = previous ?? new RecycleProof(revision, index, Store.Options);
         index.BeginLease();
     }
 

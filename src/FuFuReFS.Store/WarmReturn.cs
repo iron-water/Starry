@@ -159,7 +159,7 @@ public sealed partial class WarmPool
         // The frozen cursor starts where this tree was verified. Later records must belong to another directory, or be
         // content and attribute changes of an indexed file: a new, removed, renamed or linked entry is unexplained.
         var replace = new DirectoryIndex();
-        using var journal = new ChangeJournal(path);
+        using var journal = store.Options.OpenJournal(path);
         journal.Read(cursor, (change, _) =>
         {
             const uint close = 0x80000000, rename = 0x3000, basic = 0x8000, content = 7;

@@ -21,10 +21,67 @@ internal static class PagedQueryChecks
         throw new InvalidOperationException("PagedQueryChecks: expected " + typeof(T).Name + " for " + label);
     }
 
+    private static void AutomaticPages(string root)
+    {
+        var options = new StoreOptions { CollectTimings = true };
+        Check(options.UsePageIndex && !options.ShareWholeFiles && !options.TrustMetadataOnRescan &&
+            options.ForkReadAheadBytes == 0 && options.SharedSmallFileEntries == 0 &&
+            !options.CloneOptions.FlushSourceBeforeClone && !options.CloneOptions.AtomicSourceClone &&
+            options.CloneOptions.MaxParallelism <= 8, "automatic pages leave negative defaults disabled");
+        var dir = Directory.CreateDirectory(Path.Combine(root, "source")).FullName;
+        Directory.CreateDirectory(Path.Combine(dir, "empty"));
+        for (int i = 0; i < 998; i++) File.WriteAllText(Path.Combine(dir, $"r{i:D3}"), "x");
+        string db = Path.Combine(root, "db");
+        string Pages(GenerationId id) => Path.Combine(db, "locks", "pages-v1", id.Value + ".root");
+        bool HasPages(GenerationId id) => File.Exists(Pages(id)) &&
+            File.ReadAllBytes(Pages(id)).AsSpan(32, 5).SequenceEqual("FFPG\x03"u8);
+        var store = SnapshotStore.Open(db, options);
+        var initial = store.Initialize("main", dir);
+        Check(!Directory.Exists(Path.GetDirectoryName(Pages(initial))), "999 entries pay no page writes");
+        using var create = store.BeginChanges("main", initial);
+        create.Write("new", "one"u8);
+        var full = create.Commit().Head;
+        Check(HasPages(full), "1,000 entries including the directory start automatic binary indexing");
+        var cold = SnapshotStore.Open(db, options);
+        using (var ws = cold.OpenLogicalWorkspace("main"))
+        {
+            Check(ws.ReadBytes("new").Data.AsSpan().SequenceEqual("one"u8) &&
+                !cold.TakeTimings().Any(x => x.Phase == StorePhase.LoadIndex), "cold read uses verified automatic pages");
+        }
+        using var edit = cold.BeginChanges("main", full);
+        edit.Write("new", "two"u8);
+        var delta = edit.Commit().Head;
+        Check(HasPages(delta) && !cold.TakeTimings().Any(x => x.Phase == StorePhase.LoadIndex),
+            "a one-row sparse delta maintains the entire indexed namespace");
+        using var shrink = SnapshotStore.Open(db).BeginChanges("main", delta);
+        shrink.Delete("new");
+        var small = shrink.Commit().Head;
+        Check(!File.Exists(Pages(small)), "a shrinking sparse delta returns to the memory path");
+        File.WriteAllBytes(Pages(delta), [1, 2, 3]);
+        using (var reader = new StreamReader(SnapshotStore.Open(db).OpenRead(delta, "new")))
+            Check(reader.ReadToEnd() == "two", "corrupt automatic page root falls back to v2");
+        File.WriteAllText(Path.Combine(dir, "new"), "import");
+        var imported = store.Initialize("large", dir);
+        Check(HasPages(imported), "initial import builds binary pages at the boundary");
+        using (var ws = store.Fork(imported, Path.Combine(root, "work")))
+        {
+            File.WriteAllText(Path.Combine(ws.Root, "new"), "checkpoint");
+            var checkpoint = ws.Checkpoint();
+            Check(HasPages(checkpoint.Id), "workspace checkpoint maintains pages for the effective tree");
+            ws.Destroy();
+        }
+        var off = SnapshotStore.Open(db, options with { UsePageIndex = false });
+        Check(!File.Exists(Pages(off.Initialize("off", dir))), "explicit false disables automatic maintenance");
+        using var read = off.OpenLogicalWorkspace("large");
+        Check(read.Stat("new")?.Length == 6 && off.TakeTimings().Any(x => x.Phase == StorePhase.LoadIndex),
+            "explicit false reads the authoritative manifest even with existing pages");
+    }
+
     internal static void Run(string root)
     {
         Directory.CreateDirectory(root);
-        // 1,200 files (> BinaryPageThreshold 1024) exercises format v3 compact binary pages automatically.
+        AutomaticPages(Path.Combine(root, "auto"));
+        // 1,200 files exercise the compact binary page format.
         string source = Path.Combine(root, "source");
         Directory.CreateDirectory(source);
         for (int d = 0; d < 12; d++)

@@ -29,7 +29,11 @@ public sealed record StoreOptions
     public string PolicyVersion { get; init; } = "1";
     public int CompactEvery { get; init; } = 32;
     public int RotateAfter { get; init; } = 8000;
-    public bool UseJournalNames { get; init; }
+    /// <summary>Prefer a named USN volume read with the current token. Access denied falls back to
+    /// unprivileged reads without prompting. Set false to always use the unprivileged reader.</summary>
+    public bool UseJournalNames { get; init; } = true;
+    // Store scans use an identity whitelist. Never materialize volume-wide names for these visitors.
+    internal ChangeJournal OpenJournal(string path) => new(ReFS.Probe(path), UseJournalNames, decodeNames: false);
     /// <summary>Maximum volume records per streaming workspace scan or recycle window. This does not
     /// increase the public materialized USN batch limit or change the volume's journal configuration.</summary>
     public int JournalScanLimit { get; init; } = 8_000_000;
@@ -43,8 +47,12 @@ public sealed record StoreOptions
     /// <summary>Extend the bounded owner catalog to all file sizes, including ChangeSet outputs.
     /// When no explicit entry budget is set, use 65,536 entries. May require additional verified reads.</summary>
     public bool ShareWholeFiles { get; init; }
-    /// <summary>Consult explicitly built, verified page indexes for Stat and OpenRead.</summary>
-    public bool UsePageIndex { get; init; }
+    private readonly bool? usePageIndex;
+    /// <summary>By default, maintain and consult verified binary pages for generations with at least
+    /// 1,000 entries. Explicit true consults manually built indexes of any size. False disables both
+    /// automatic maintenance and indexed queries. Missing or unusable pages fall back to the manifest.</summary>
+    public bool UsePageIndex { get => usePageIndex ?? true; init => usePageIndex = value; }
+    internal bool AutoPageIndex => usePageIndex == null;
     internal int OwnerCapacity => ShareWholeFiles && SharedSmallFileEntries == 0 ? 65_536 : SharedSmallFileEntries;
     /// <summary>Persist a bounded, disposable catalog for the next store instance. Requires a positive
     /// SharedSmallFileEntries. Every selected payload is reopened and verified before sharing.</summary>

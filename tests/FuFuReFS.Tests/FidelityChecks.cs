@@ -144,8 +144,9 @@ internal static class FidelityChecks
         string withSink = Path.Combine(fixture.FullName, "fidelity-sink");
         var sinkReport = ReFS.CloneDirectoryFidelity(source.FullName, withSink, physical with { ManifestSink = sink });
         var built = sink.Build();
-        Check(sink.Count == sinkEntries && sinkReport.HardLinksCreated == 2 && built.GetEntry("first.bin") != null &&
-              built.GetEntry(Path.Combine("deep", "second.bin")) != null && built.GetEntry(Path.Combine("deep", "third.bin")) != null &&
+        Check(sink.Count == sinkEntries && sinkReport.HardLinksCreated == 2 && built.GetEntry("first.bin")?.LastWriteUtcTicks == fileStamp.Ticks &&
+              built.GetEntry(Path.Combine("deep", "second.bin"))?.LastWriteUtcTicks == fileStamp.Ticks &&
+              built.GetEntry(Path.Combine("deep", "third.bin"))?.LastWriteUtcTicks == fileStamp.Ticks &&
               built.CompareDirectory(withSink).Count == 0,
             "a manifest sink records every folded name and still matches the finished copy");
 

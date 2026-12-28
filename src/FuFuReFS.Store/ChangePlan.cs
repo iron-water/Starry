@@ -21,6 +21,7 @@ public sealed partial class SnapshotStore
         private readonly HashSet<string> touched = new(ReFS.PathComparer);
         private long files;
         private Int128 bytes;
+        internal long EntryCount { get; private set; }
 
         internal ChangePlan(SnapshotStore store, ReadState basis, GenerationId id, CancellationToken ct)
         {
@@ -125,11 +126,19 @@ public sealed partial class SnapshotStore
             }
             if (files > store.Options.MaxFiles || bytes > store.Options.MaxLogicalBytes)
                 throw new NotSupportedException($"Change set exceeds configured limits ({files} files, {bytes} bytes).");
+            // Count the final namespace, including directories. Sparse plans already compare each
+            // touched name with its baseline here, so repeated edits and moves need no extra reads.
+            EntryCount = items == null ? pagedRoot!.Count : items.Count;
             touched.RemoveWhere(path =>
             {
                 var current = GetCurrent(path);
                 var previous = GetBaseline(path);
                 if (current == previous) return true;
+                if (items == null)
+                {
+                    if (previous == null) EntryCount++;
+                    else if (current == null) EntryCount--;
+                }
                 // Returning an unmodified name to its origin also restores the original identity.
                 if (current == null || previous == null || current.Owner != previous.Owner ||
                     current.Identity != previous.Identity || current.SourcePath != previous.SourcePath || !current.Same(previous)) return false;
@@ -359,7 +368,7 @@ public sealed partial class SnapshotStore
         CancellationToken ct, CommitMetadata? metadata, out PublishResult result)
     {
         result = default!;
-        if (!Options.UsePageIndex || HasCachedSnapshot(expected)) return false;
+        if (HasCachedSnapshot(expected) || !CanReadPageIndex(expected)) return false;
         PageRoot? root;
         try { root = TryRoot(expected, ct); }
         catch (Exception e) when (PageMiss(e)) { return false; }
@@ -380,7 +389,7 @@ public sealed partial class SnapshotStore
                 var built = plan.Build(stage, expected);
                 tip = metadata == null ? built : built with { Commit = metadata };
                 return tip;
-            }, ct);
+            }, ct, entryCount: plan.EntryCount);
             if (Options.ShareWholeFiles) RememberSmallFiles(id, [.. tip!.Updates], ct);
         }
         using var guard = LockBranch(branch, ct);
@@ -447,7 +456,7 @@ public sealed partial class SnapshotStore
                 var built = plan.Build(stage, expected);
                 tip = metadata == null ? built : built with { Commit = metadata };
                 return tip;
-            }, ct);
+            }, ct, entryCount: plan.EntryCount);
             if (Options.ShareWholeFiles) RememberSmallFiles(id, [.. tip!.Updates], ct);
             next = plan.Snapshot(tip!, digest!);
         }

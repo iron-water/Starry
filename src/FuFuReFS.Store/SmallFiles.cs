@@ -97,15 +97,15 @@ public sealed partial class SnapshotStore
             string digest;
             if (OperatingSystem.IsWindows())
             {
-                using var handle = Native.OpenStoreFile(Native.LongPath(path), false, out var flags);
+                using var handle = Native.OpenStoreFile(Native.LongPath(path), out var flags, out long length);
                 if (Native.TryFileIdentity(handle) is not Guid actual || actual == Guid.Empty ||
                     (stored ? !flags.HasFlag(FileAttributes.ReadOnly) : actual != item.Entry.FileId)) return false;
-                if (Native.GetFileSize(handle) != item.Entry.Length) return false;
+                if (length != item.Entry.Length) return false;
                 if (item.Entry.Length < SmallOwnerLimit) digest = ReFS.HashSmallPayload(handle, (int)item.Entry.Length, ct);
                 else
                 {
                     using var input = new FileStream(handle, FileAccess.Read, 1);
-                    digest = ReFS.HashFile(input, ct, out long length);
+                    digest = ReFS.HashFile(input, ct, out length);
                     if (length != item.Entry.Length) return false;
                 }
             }

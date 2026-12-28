@@ -40,9 +40,9 @@ public sealed partial class SnapshotStore
             {
                 ct.ThrowIfCancellationRequested();
                 long start = meter == null ? 0 : Stopwatch.GetTimestamp();
-                using var input = Native.OpenStoreFile(Native.LongPath(Source(item)), false, out var flags);
+                using var input = Native.OpenStoreFile(Native.LongPath(Source(item)), out var flags, out long length);
                 if (!flags.HasFlag(FileAttributes.ReadOnly) || Native.TryFileIdentity(input) is not Guid id || id == Guid.Empty ||
-                    Native.GetFileSize(input) != item.Entry.Length) throw new InvalidDataException("Invalid shared source: " + item.SourcePath);
+                    length != item.Entry.Length) throw new InvalidDataException("Invalid shared source: " + item.SourcePath);
                 var bytes = new byte[(int)item.Entry.Length];
                 for (int at = 0; at < bytes.Length;)
                 {

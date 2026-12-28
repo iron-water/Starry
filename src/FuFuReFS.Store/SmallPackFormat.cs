@@ -367,7 +367,7 @@ public sealed partial class SmallPackStore
         if (OperatingSystem.IsWindows())
         {
             // One open refuses reparse points and reports a missing file; the FileStream owns the handle.
-            pack = new FileStream(Native.OpenStoreFile(Native.LongPath(path), false, out _), FileAccess.Read, 1);
+            pack = new FileStream(Native.OpenStoreFile(Native.LongPath(path)), FileAccess.Read, 1);
         }
         else
         {
@@ -389,7 +389,7 @@ public sealed partial class SmallPackStore
     private static FileStream OpenRead(string path)
     {
         if (OperatingSystem.IsWindows())
-            return new FileStream(Native.OpenStoreFile(Native.LongPath(path), false, out _), FileAccess.Read, 1);
+            return new FileStream(Native.OpenStoreFile(Native.LongPath(path)), FileAccess.Read, 1);
         ReFS.NoLinks(path);
         return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.SequentialScan);
     }
@@ -439,10 +439,7 @@ public sealed partial class SmallPackStore
         string full = Path.GetFullPath(source);
         if (OperatingSystem.IsWindows())
         {
-            using var handle = Native.OpenStoreFile(Native.LongPath(full), false, out var attributes);
-            if (attributes.HasFlag(FileAttributes.ReparsePoint))
-                throw new IOException("Small pack source must not be a link: " + source);
-            long size = Native.GetFileSize(handle);
+            using var handle = Native.OpenStoreFile(Native.LongPath(full), out _, out long size);
             if (size > limit) throw new ArgumentException("Small pack source exceeds MaxEntryBytes: " + source, nameof(source));
             int at = 0;
             while (at < size)

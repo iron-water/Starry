@@ -51,6 +51,7 @@ public sealed record CloneOptions
     /// <summary>Excluded subtrees are never opened. Exclusion takes precedence over inclusion.</summary>
     public IReadOnlyList<string> Exclude { get; init; } = [];
     internal bool Filtered => Include.Count != 0 || Exclude.Count != 0;
+    internal HashSet<string>? HardLinkMembers { get; init; }
     /// <summary>
     /// Per-entry policy for CloneDirectory. Called with the source-relative path (platform separators); null tracks
     /// everything. Exclude prunes the entry and its subtree; SnapshotOnly materializes the entry like Track but marks

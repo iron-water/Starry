@@ -169,10 +169,10 @@ public sealed partial class SnapshotStore
             return Native.TryFileIdentity(directory) ?? throw new InvalidDataException("Missing replacement directory ID.");
         }
         // The guarded handle denies writers and supplies identity, metadata and the complete payload.
-        using var handle = Native.OpenStoreFile(Native.LongPath(file), false, out var flags);
+        using var handle = Native.OpenStoreFile(Native.LongPath(file), out var flags, out long length);
         if ((flags & PortableFlags) != (item.Attributes & PortableFlags) ||
             File.GetLastWriteTimeUtc(handle).Ticks != item.Entry.LastWriteUtcTicks ||
-            Native.GetFileSize(handle) != item.Entry.Length || Native.TryFileIdentity(handle) is not Guid id)
+            length != item.Entry.Length || Native.TryFileIdentity(handle) is not Guid id)
             throw new InvalidDataException("Invalid replacement file metadata.");
         string digest;
         if (item.Entry.Length < SmallHashLimit) digest = ReFS.HashSmallPayload(handle, (int)item.Entry.Length, ct);
@@ -212,7 +212,7 @@ public sealed partial class SnapshotStore
 
         using var meter = Measure(StorePhase.RepairVerification);
         // Freeze BEFORE verification, not after it. Later writes still invalidate the idle proof.
-        using var journal = new ChangeJournal(root);
+        using var journal = Options.OpenJournal(root);
         var created = new HashSet<Guid>();
         var replacements = add.Items.Values.ToArray();
         var identities = new Guid[replacements.Length];

@@ -95,6 +95,10 @@ public static partial class ReFS
         bool links = fidelity.HardLinks != FidelityHardLinks.Ignore;
         var scan = links ? FidelityGroups.Scan(src, o, fidelity.HardLinks == FidelityHardLinks.Require, cancellationToken)
             : FidelityGroups.Result.Empty;
+        // ReFS can return stale directory-entry mtimes for other names of a hard link.
+        // Refresh only the scanned group members, before recording the manifest or folding links.
+        if (OperatingSystem.IsWindows() && o.PreserveTimestamps && scan.Groups.Count != 0)
+            o = o with { HardLinkMembers = scan.Groups.SelectMany(group => group).ToHashSet(StringComparer.Ordinal) };
         var clone = CloneDirectory(src, dest, o, cancellationToken);
         try
         {

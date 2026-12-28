@@ -126,10 +126,10 @@ public sealed partial class SnapshotStore
     {
         if (OperatingSystem.IsWindows())
         {
-            var handle = Native.OpenStoreFile(Native.LongPath(Source(item)), create: false, out var flags);
+            var handle = Native.OpenStoreFile(Native.LongPath(Source(item)), out var flags, out long length);
             try
             {
-                if (!flags.HasFlag(FileAttributes.ReadOnly) || Native.GetFileSize(handle) != item.Entry.Length)
+                if (!flags.HasFlag(FileAttributes.ReadOnly) || length != item.Entry.Length)
                     throw new InvalidDataException("Mutable or truncated stored payload: " + item.Path);
                 return new(handle, FileAccess.Read, 1);
             }

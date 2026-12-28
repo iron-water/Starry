@@ -120,7 +120,7 @@ public sealed partial class SnapshotStore
         bool fallback = false;
         try
         {
-            using var journal = new ChangeJournal(root);
+            using var journal = Options.OpenJournal(root);
             ReFS.NoLinks(root);
             if (Identity(root) != rootId) return false;
             journal.Read(since, (c, _) =>
@@ -203,10 +203,10 @@ public sealed partial class SnapshotStore
                 var known = index.Items[rel];
                 if (known.Entry.FileId is not Guid fileId) return false;
                 string fullFile = Path.Combine(root, rel);
-                using var handle = Native.OpenStoreFile(Native.LongPath(fullFile), create: false, out var flags);
+                using var handle = Native.OpenStoreFile(Native.LongPath(fullFile), out var flags, out long length);
                 if (flags.HasFlag(FileAttributes.Directory) || flags.HasFlag(FileAttributes.ReparsePoint) ||
                     Native.TryFileIdentity(handle) != fileId) return false;
-                total = checked(total - known.Entry.Length + Native.GetFileSize(handle));
+                total = checked(total - known.Entry.Length + length);
             }
             if (total < 0) return false;
             bytes = total;

@@ -26,6 +26,7 @@ try
         {
             FidelityChecks.Run(real.CreateSubdirectory("fidelity"));
             NativeClones(real, tmp, caps, args.Contains("--quota"));
+            if (OperatingSystem.IsWindows()) WindowsCopyChecks(real.CreateSubdirectory("chunk"), checked((int)caps.ClusterBytes));
             RefsAdvancedChecks.RunNative(real.CreateSubdirectory("refs-advanced"), tmp, caps);
             FeatureChecks.Tracked(real.CreateSubdirectory("mirror"), true);
             FeatureChecks.Storage(real.CreateSubdirectory("storage"));
@@ -166,6 +167,75 @@ static void Portable(DirectoryInfo fixture)
     store.Materialize(manifestId, restored);
     Check(ReFS.CaptureManifest(source.FullName, hashContents: true).CompareDirectory(restored).Count == 0,
         "content store round trip preserves bytes, empty directories and mapped links");
+}
+
+static void WindowsCopyChecks(DirectoryInfo root, int cluster)
+{
+    var src = root.CreateSubdirectory("src");
+    int[] lengths = [0, 1, 1024, cluster - 1, cluster, 2 * cluster, 25 * cluster + 13];
+    var random = new Random(549);
+    foreach (int length in lengths)
+    {
+        var path = Path.Combine(src.FullName, $"f{length}");
+        var bytes = new byte[length];
+        random.NextBytes(bytes);
+        File.WriteAllBytes(path, bytes);
+        using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Write);
+        RandomAccess.FlushToDisk(handle);
+        File.SetLastWriteTimeUtc(handle, DateTime.FromFileTimeUtc(133600000000000000L + length));
+    }
+    foreach (var mode in new[] { CloneMode.RequireBlockClone, CloneMode.PhysicalCopy })
+    {
+        string dir = Path.Combine(root.FullName, mode.ToString());
+        var report = ReFS.CloneDirectory(src.FullName, dir, new() { Mode = mode, CopyBufferBytes = 4096 });
+        long expected = mode == CloneMode.PhysicalCopy ? 0 : lengths.Sum(n => (long)(n / cluster) * cluster);
+        Check(report.ClonedBytes == expected && report.CopiedBytes == lengths.Sum() - expected,
+            $"{mode} accounts for tiny, exact-cluster, multi-chunk and tail copies");
+        foreach (int length in lengths)
+        {
+            string path = Path.Combine(src.FullName, $"f{length}"), target = Path.Combine(dir, $"f{length}");
+            using (var h = File.OpenHandle(target, FileMode.Open, FileAccess.Write)) RandomAccess.FlushToDisk(h);
+            if (!File.ReadAllBytes(target).SequenceEqual(File.ReadAllBytes(path)) || File.GetLastWriteTimeUtc(path) != File.GetLastWriteTimeUtc(target))
+                throw new IOException($"Copy content or timestamp mismatch: {target}");
+            if (length >= cluster)
+            {
+                var extents = ReFS.InspectSharedExtents(path, target);
+                Check(extents.SameVolume && extents.SharedBytes / cluster == (mode == CloneMode.PhysicalCopy ? 0 : length / cluster),
+                    $"{mode} physical sharing verified after flush ({length} bytes)");
+            }
+        }
+    }
+
+    var small = Path.Combine(src.FullName, "f1024");
+    using (var opened = Native.OpenStoreFile(Native.LongPath(small), out var flags, out long eof))
+        Check(eof == 1024 && flags == File.GetAttributes(opened), "guarded handle returns both flags and length");
+    string probe = Path.Combine(root.FullName, "chunk-probe");
+    using (var input = Native.OpenRead(Native.LongPath(small)))
+    using (var output = Native.CreateNewWrite(Native.LongPath(probe)))
+    {
+        bool available = Native.TryCopyFileChunk(input, output, 0, 1025, out int copied);
+        if (available)
+        {
+            var actual = new byte[1024];
+            Check(copied == actual.Length && Native.GetFileSize(output) == copied &&
+                RandomAccess.Read(output, actual, 0) == copied && actual.SequenceEqual(File.ReadAllBytes(small)),
+                "NtCopyFileChunk returns the exact EOF count and bytes for a tiny file");
+        }
+        else Check(copied == 0, "unsupported chunk copy uses the sequential fallback");
+    }
+    using var worker = new ReFS.ManifestCopyWorker((uint)cluster, new());
+    string missing = Path.Combine(root.FullName, "not-created");
+    foreach (int wrong in new[] { 0, 1023, 1025 })
+        Reject<InvalidDataException>(() => worker.Copy(small, missing, new("f", EntryKind.File, wrong, DateTime.UtcNow.Ticks),
+            0, default, trackIdentity: true, restore: FileAttributes.Normal));
+    Check(!File.Exists(missing), "a short or overlong manifest owner cannot create a destination");
+    var link = Path.Combine(root.FullName, "via-link");
+    DirectoryLink(link, src.FullName);
+    string redirected = Native.LongPath(Path.Combine(link, "f1024"));
+    Reject<IOException>(() => Native.OpenStoreFile(redirected).Dispose());
+    Reject<IOException>(() => Native.OpenStoreFile(redirected, out _, out _).Dispose());
+    Reject<IOException>(() => Native.OpenStoreFile(Native.LongPath(Path.Combine(link, "unexpected")), create: true).Dispose());
+    Check(!File.Exists(Path.Combine(src.FullName, "unexpected")), "store opens refuse junctions with and without metadata");
 }
 
 static void NativeClones(DirectoryInfo root, DirectoryInfo other, VolumeCapabilities caps, bool quota)

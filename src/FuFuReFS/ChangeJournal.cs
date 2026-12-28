@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
@@ -41,38 +42,85 @@ internal sealed class JournalGapException(string message) : IOException(message)
 internal sealed class ChangeJournal : IDisposable
 {
     private const uint QueryJournal = 0x900f4, ReadJournal = 0x900bb, ReadUnprivileged = 0x903ab;
-    private readonly SafeFileHandle? namedHandle;
-    internal bool HasNames => namedHandle != null;
-    private readonly SafeFileHandle handle;
+    private const int AccessDenied = 5;
+    private enum Permission { Unknown, Allowed, Denied }
+    private sealed class NamedVolume(string id)
+    {
+        internal readonly string Path = id.TrimEnd('\\');
+        internal volatile Permission State;
+    }
+
+    // Cache only the decision. Each reader opens its own handle under the current token.
+    private static readonly ConcurrentDictionary<string, NamedVolume> Volumes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly NamedVolume? named;
+    private readonly bool decodeNames;
+    private SafeFileHandle handle;
     private readonly long oldest;
     internal UsnCursor Cursor { get; }
+    internal bool HasNames { get; private set; }
+    internal bool TriedNamedOpen { get; private set; }
+    internal static bool? CachedNamedAccess(string id) => Volumes.TryGetValue(id, out var volume) ? volume.State switch
+    {
+        Permission.Allowed => true,
+        Permission.Denied => false,
+        _ => null
+    } : null;
 
     internal ChangeJournal(string path) : this(ReFS.Probe(path)) { }
 
-    internal ChangeJournal(VolumeCapabilities volume, bool tryNames = false)
+    internal ChangeJournal(VolumeCapabilities volume, bool tryNames = false, bool decodeNames = true)
     {
         if (!OperatingSystem.IsWindows() || volume.FileSystem != "ReFS" || volume.VolumeId == null)
             throw new NotSupportedException("USN tracking requires a Windows ReFS volume.");
-        // Open the root directory, not the raw volume. No GENERIC_READ privilege is required.
-        handle = CreateFileW(volume.VolumeId, 0x80, 7, 0, 3, 0x02000000, 0);
+        this.decodeNames = decodeNames;
+        if (tryNames) named = Volumes.GetOrAdd(volume.VolumeId, static id => new(id));
+        byte[] header = new byte[128];
+        var raw = named == null ? null : OpenNamed(named, header);
+        HasNames = raw != null;
+        handle = raw ?? OpenRoot(volume.VolumeId, header);
+        (Cursor, oldest) = ParseHeader(volume.VolumeId, header);
+    }
+
+    private SafeFileHandle? OpenNamed(NamedVolume volume, byte[] header)
+    {
+        // Serialize only the first probe on this volume. A transient failure remains retryable.
+        if (volume.State == Permission.Unknown)
+            lock (volume) return TryOpen();
+        return TryOpen();
+
+        SafeFileHandle? TryOpen()
+        {
+            if (volume.State == Permission.Denied) return null;
+            TriedNamedOpen = true;
+            var raw = CreateFileW(volume.Path, 0x80000000, 7, 0, 3, 0, 0);
+            if (raw.IsInvalid || !DeviceIoControl(raw, QueryJournal, null, 0, header, header.Length, out int size, 0))
+            {
+                if (Marshal.GetLastPInvokeError() == AccessDenied) volume.State = Permission.Denied;
+                raw.Dispose();
+                return null;
+            }
+            if (size < 48) { raw.Dispose(); return null; }
+            if (volume.State == Permission.Unknown) volume.State = Permission.Allowed;
+            return raw;
+        }
+    }
+
+    private static SafeFileHandle OpenRoot(string id, byte[] header)
+    {
+        var root = CreateFileW(id, 0x80, 7, 0, 3, 0x02000000, 0);
         try
         {
-            if (handle.IsInvalid) throw new Win32Exception();
-            byte[] q = new byte[128];
-            if (Control(QueryJournal, null, q) < 48) throw new InvalidDataException("Incomplete USN journal header.");
-            oldest = Math.Max(BitConverter.ToInt64(q, 8), BitConverter.ToInt64(q, 24));
-            Cursor = new(volume.VolumeId, BitConverter.ToUInt64(q), BitConverter.ToInt64(q, 16))
-                { MaximumSize = BitConverter.ToUInt64(q, 40) };
-            if (tryNames)
-            {
-                // Opening the volume without the trailing slash is optional. The default reader needs no elevation.
-                var raw = CreateFileW(volume.VolumeId.TrimEnd('\\'), 0x80000000, 7, 0, 3, 0, 0);
-                if (raw.IsInvalid) raw.Dispose();
-                else namedHandle = raw;
-            }
+            if (root.IsInvalid || !DeviceIoControl(root, QueryJournal, null, 0, header, header.Length, out int size, 0))
+                throw new Win32Exception();
+            if (size < 48) throw new InvalidDataException("Incomplete USN journal header.");
+            return root;
         }
-        catch { handle.Dispose(); throw; }
+        catch { root.Dispose(); throw; }
     }
+
+    private static (UsnCursor Cursor, long Oldest) ParseHeader(string id, byte[] q) =>
+        (new UsnCursor(id, BitConverter.ToUInt64(q), BitConverter.ToInt64(q, 16)) { MaximumSize = BitConverter.ToUInt64(q, 40) },
+            Math.Max(BitConverter.ToInt64(q, 8), BitConverter.ToInt64(q, 24)));
 
     // The public batch and visitors that might accumulate per-record state keep the smaller ceiling.
     // Only bounded streaming visitors should opt in to a larger window.
@@ -86,8 +134,10 @@ internal sealed class ChangeJournal : IDisposable
         long at = since.NextUsn;
         if (at == Cursor.NextUsn) return 0;
         byte[] output = ArrayPool<byte>.Shared.Rent(Cursor.NextUsn - at >= 1 << 20 ? 256 * 1024 : 65536);
+        // A later page can switch to the ordinary reader. Earlier pages may still contain volume names.
+        bool clear = HasNames;
         try { return ReadPages(at, visit, output, ct, limit); }
-        finally { ArrayPool<byte>.Shared.Return(output); }
+        finally { ArrayPool<byte>.Shared.Return(output, clearArray: clear); }
     }
 
     private int ReadPages(long at, Action<UsnChange, string?> visit, byte[] output, CancellationToken ct, int limit)
@@ -102,7 +152,7 @@ internal sealed class ChangeJournal : IDisposable
         {
             ct.ThrowIfCancellationRequested();
             BitConverter.TryWriteBytes(input, at);
-            int size = Control(HasNames ? ReadJournal : ReadUnprivileged, input, output);
+            int size = ReadPage(input, output, at);
             if (size < 8 || BitConverter.ToInt64(output) <= at) throw new InvalidDataException("USN read did not advance.");
             for (int pos = 8, length; pos < size; pos += length)
             {
@@ -115,7 +165,7 @@ internal sealed class ChangeJournal : IDisposable
                 count++;
                 uint reason = BitConverter.ToUInt32(output, pos + 56);
                 string? name = null;
-                if (HasNames && (reason & NamespaceChange) != 0)
+                if (decodeNames && HasNames && (reason & NamespaceChange) != 0)
                 {
                     int bytes = BitConverter.ToUInt16(output, pos + 72), offset = BitConverter.ToUInt16(output, pos + 74);
                     if (bytes > 0 && (bytes & 1) == 0 && offset >= 76 && offset <= length - bytes)
@@ -135,15 +185,28 @@ internal sealed class ChangeJournal : IDisposable
 
     internal const uint NamespaceChange = 0x100 | 0x200 | 0x1000 | 0x2000;
 
-    public void Dispose()
-    {
-        namedHandle?.Dispose();
-        handle.Dispose();
-    }
+    public void Dispose() => handle.Dispose();
 
-    private int Control(uint code, byte[]? request, byte[] data)
+    private int ReadPage(byte[] input, byte[] output, long at)
     {
-        if (!DeviceIoControl(code == ReadJournal ? namedHandle! : handle, code, request, request?.Length ?? 0, data, data.Length, out int used, 0))
+        int used;
+        if (HasNames)
+        {
+            if (DeviceIoControl(handle, ReadJournal, input, input.Length, output, output.Length, out used, 0)) return used;
+            int error = Marshal.GetLastPInvokeError();
+            if (error != AccessDenied) throw new Win32Exception(error);
+            named!.State = Permission.Denied;
+            HasNames = false;
+            handle.Dispose();
+            // Retry just this page under the original high-water mark. Never replay visited records.
+            byte[] header = new byte[128];
+            handle = OpenRoot(Cursor.VolumeId, header);
+            var (current, first) = ParseHeader(Cursor.VolumeId, header);
+            if (current.JournalId != Cursor.JournalId || current.MaximumSize != Cursor.MaximumSize ||
+                current.NextUsn < Cursor.NextUsn || first > at)
+                throw new JournalGapException("USN cursor lost continuity.");
+        }
+        if (!DeviceIoControl(handle, ReadUnprivileged, input, input.Length, output, output.Length, out used, 0))
             throw new Win32Exception();
         return used;
     }

@@ -3,7 +3,7 @@ namespace FuFuReFS.Store;
 // Single owner: active workspace -> private repair -> idle queue -> active workspace. No shared
 // mutable directory index and no persisted trust in an idle entry. The original fork's full walk
 // established the names, identities and metadata; every subsequent handoff must bridge its USN window.
-internal sealed class RecycleProof(Revision basis, DirectoryIndex index, int scanLimit)
+internal sealed class RecycleProof(Revision basis, DirectoryIndex index, StoreOptions options)
 {
     internal DirectoryIndex Index { get; } = index;
     internal Revision Basis { get; private set; } = basis;
@@ -69,7 +69,7 @@ internal sealed class RecycleProof(Revision basis, DirectoryIndex index, int sca
         journal.Read(since, (change, _) =>
         {
             if (Index.Names.TryGetValue(change.FileId, out var path)) files.Remove(path);
-        }, ct, scanLimit);
+        }, ct, options.JournalScanLimit);
     }
 
     // The caller still verifies identity via a guarded path or the directory's identity listing.
@@ -99,13 +99,13 @@ internal sealed class RecycleProof(Revision basis, DirectoryIndex index, int sca
     internal void VerifyIdle(string path, CancellationToken ct)
     {
         ReFS.NoLinks(path);
-        using var journal = new ChangeJournal(path);
+        using var journal = options.OpenJournal(path);
         journal.Read(Basis.Cursor!.Value, (change, _) =>
         {
             if (change.FileId == RootId) CheckRootMove(change);
             else if (Index.Names.ContainsKey(change.FileId) || change.ParentId == RootId || Index.Names.ContainsKey(change.ParentId))
                 throw new InvalidDataException("Private recycled tree changed before delivery.");
-        }, ct, scanLimit);
+        }, ct, options.JournalScanLimit);
         if (Native.FileIdentity(path) != RootId) throw new InvalidDataException("Recycled root was replaced.");
         Basis = Basis with { Cursor = journal.Cursor };
     }

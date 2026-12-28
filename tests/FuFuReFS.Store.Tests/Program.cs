@@ -10,6 +10,7 @@ string parent = args switch
 string root = Directory.CreateDirectory(Path.Combine(parent, "ff-history-" + Guid.NewGuid().ToString("N"))).FullName;
 try
 {
+    JournalDefaultsChecks.Run(Path.Combine(root, "journal-defaults"), args.Length > 0);
     EngineChecks.Run(Path.Combine(root, "engine"));
     CompactConcurrencyChecks.Run(Path.Combine(root, "compact-concurrency"));
     CompactStructureChecks.Run(Path.Combine(root, "compact-structure"));

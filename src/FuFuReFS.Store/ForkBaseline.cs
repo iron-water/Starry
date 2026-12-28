@@ -32,8 +32,11 @@ internal sealed class ForkBaseline
     internal Revision Basis { get; }
     internal DirectoryIndex Index { get; }
 
-    private ForkBaseline(Revision basis, DirectoryIndex index, Guid rootId, UsnCursor start)
+    private readonly StoreOptions options;
+
+    private ForkBaseline(Revision basis, DirectoryIndex index, Guid rootId, UsnCursor start, StoreOptions options)
     {
+        this.options = options;
         (Basis, Index, this.rootId, this.start) = (basis, index, rootId, start);
         var entries = index.Tree().Entries;
         slots = new(entries.Count, ReFS.PathComparer);
@@ -46,8 +49,8 @@ internal sealed class ForkBaseline
         if (!OperatingSystem.IsWindows() || basis.PolicyVersion != options.PolicyVersion || index.Ambiguous) return null;
         try
         {
-            using var journal = new ChangeJournal(root);
-            return new(basis, index, Native.FileIdentity(root), journal.Cursor);
+            using var journal = options.OpenJournal(root);
+            return new(basis, index, Native.FileIdentity(root), journal.Cursor, options);
         }
         catch (Exception e) when (ReFS.JournalUnavailable(e)) { return null; }
     }
@@ -65,8 +68,8 @@ internal sealed class ForkBaseline
     {
         if (Native.FileIdentity(path) != rootId || next.PolicyVersion != Basis.PolicyVersion)
             throw new InvalidDataException("Pool identity or policy changed during advance.");
-        using var journal = new ChangeJournal(path);
-        var result = new ForkBaseline(next, Index, rootId, journal.Cursor) { Reused = true };
+        using var journal = options.OpenJournal(path);
+        var result = new ForkBaseline(next, Index, rootId, journal.Cursor, options) { Reused = true };
         var retained = new HashSet<Guid>();
         foreach (var item in Index.Items.Values)
         {
@@ -120,7 +123,7 @@ internal sealed class ForkBaseline
                 if (id == Guid.Empty || !states.TryAdd(id, false)) throw new InvalidDataException("Missing or duplicate copy identity.");
             }
             if (states.Count - closed < JournalBatch) return;
-            using var journal = new ChangeJournal(root);
+            using var journal = options.OpenJournal(root);
             priorRecords += CheckCopies(journal, ct);
             start = journal.Cursor;
         }
@@ -163,7 +166,7 @@ internal sealed class ForkBaseline
         if (invalidSource || state.Current != Basis.Id || state.Identity != rootId || slots.Count != Index.Items.Count)
             throw new InvalidDataException("Fork identity or selection changed.");
         // Freeze the high-water mark BEFORE checking the tree. Every later write remains visible to Scan.
-        using var journal = new ChangeJournal(state.Root);
+        using var journal = options.OpenJournal(state.Root);
         horizon = journal.Cursor;
         if (batchFailure != null) throw new InvalidDataException(batchFailure);
         if (fileStates == null)
@@ -220,11 +223,11 @@ internal sealed class ForkBaseline
 
     // Warm builds can do the full directory walk while the tree is still private. The idle proof
     // starts at the horizon frozen before that walk. Adoption must bridge it and write a fresh seed.
-    internal RecycleProof PrepareIdle(string path, int limit, CancellationToken ct, out int records)
+    internal RecycleProof PrepareIdle(string path, CancellationToken ct, out int records)
     {
         var state = new Binding(path, true, Basis.Id, Basis.Id, rootId);
         var ids = Verify(state, ct, out records, out var horizon);
-        return new(Bind(ids, horizon), Index, limit);
+        return new(Bind(ids, horizon), Index, options);
     }
 
     internal Binding Complete(Binding state, CancellationToken ct, out int records, bool bindNow, out Revision? bound)
@@ -280,7 +283,7 @@ public sealed partial class SnapshotStore
     internal RecycleProof PrepareIdle(string path, ForkBaseline tracking, CancellationToken ct)
     {
         using var meter = Measure(StorePhase.BindFork);
-        var proof = tracking.PrepareIdle(path, Options.JournalScanLimit, ct, out int records);
+        var proof = tracking.PrepareIdle(path, ct, out int records);
         if (meter != null) meter.JournalRecords = records;
         return proof;
     }
