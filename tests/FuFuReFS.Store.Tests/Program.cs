@@ -11,6 +11,11 @@ string root = Directory.CreateDirectory(Path.Combine(parent, "ff-history-" + Gui
 try
 {
     JournalDefaultsChecks.Run(Path.Combine(root, "journal-defaults"), args.Length > 0);
+    if (args.Length > 0 && OperatingSystem.IsWindows())
+    {
+        ResidentChecks.Run(Path.Combine(root, "resident"));
+        DaemonChecks.Run(Path.Combine(root, "daemon"));
+    }
     EngineChecks.Run(Path.Combine(root, "engine"));
     CompactConcurrencyChecks.Run(Path.Combine(root, "compact-concurrency"));
     CompactStructureChecks.Run(Path.Combine(root, "compact-structure"));
@@ -39,6 +44,8 @@ try
     ChangeSetChecks.Run(Path.Combine(root, "changes"), args.Length > 0);
     LogicalWorkspaceChecks.Run(Path.Combine(root, "logical"), args.Length > 0);
     RangeChecks.Run(Path.Combine(root, "ranges"), args.Length > 0);
+    V3ConsumerChecks.Run(Path.Combine(root, "v3-consumers"));
+    MerkleSpliceChecks.Run(Path.Combine(root, "merkle-splice"), args.Length > 0);
     BulkForkChecks.Run(Path.Combine(root, "bulk"), args.Length > 0);
     ParityChecks.Run(Path.Combine(root, "parity"), args.Length > 0);
     ForkMetadataChecks.Run(Path.Combine(root, "fork-metadata"), args.Length > 0);

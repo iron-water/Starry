@@ -388,7 +388,7 @@ public sealed class ConflictWatch : IDisposable
                 if (++count > Options.MaxEntries)
                     throw new InvalidOperationException("The workspace exceeds the tracked entry limit.");
                 string? digest = root.Reader == null && !entry.Directory && !entry.Link
-                    ? ReFS.HashFile(Path.Combine(root.Root, child), cancellationToken) : null;
+                    ? PayloadHash.Digest(Path.Combine(root.Root, child), cancellationToken) : null;
                 index.Attach(child, new Node(entry.Id ?? Guid.Empty, entry.Directory, entry.Link,
                     entry.Length, entry.UtcTicks, entry.Attributes, digest));
                 if (!entry.Directory) return;

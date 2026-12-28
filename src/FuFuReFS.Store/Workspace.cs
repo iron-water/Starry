@@ -150,7 +150,7 @@ public sealed partial class SnapshotStore
             {
                 EntryKind.Directory => link || !dir,
                 EntryKind.File => link || dir || File.GetLastWriteTimeUtc(full).Ticks != item.Entry.LastWriteUtcTicks ||
-                    (meter?.Hash(full, ct) ?? ReFS.HashFile(full, ct)) != item.Entry.Sha256,
+                    (meter?.Hash(full, ct) ?? PayloadHash.Digest(full, ct)) != item.Entry.Sha256,
                 _ => !link || ReFS.CaptureLink(root, item.Path, dir, item.Entry.FileId) != (item.Entry with { SnapshotOnly = false })
             })) throw new IOException("Workspace changed during update: " + item.Path);
     }
@@ -207,7 +207,7 @@ public sealed partial class SnapshotStore
                 ReFS.NoLinks(source);
                 var sourceInfo = new FileInfo(source);
                 if (sourceInfo.Length != item.Entry.Length) throw new InvalidDataException("Invalid source: " + item.Path);
-                if (!privateCopy && remove.Length > 0 && (meter?.Hash(source, ct) ?? ReFS.HashFile(source, ct)) != item.Entry.Sha256)
+                if (!privateCopy && remove.Length > 0 && (meter?.Hash(source, ct) ?? PayloadHash.Digest(source, ct)) != item.Entry.Sha256)
                     throw new InvalidDataException("Corrupt generation file: " + item.Path);
             }
         }
@@ -353,6 +353,15 @@ public sealed partial class Workspace : IDisposable, IAsyncDisposable
             index = cached.Index;
             revision = cached.Revision; // synchronous forks bind before writing the recovery record
         }
+        TrackJournal();
+    }
+
+    private void TrackJournal()
+    {
+        if (Store.JournalTracker is { } tracker && binding.Owned && index != null && revision != null &&
+            binding.Identity is Guid root && (revision.Fork?.RootId ?? revision.RootId) == root &&
+            (revision.Fork?.Cursor ?? revision.Cursor) is UsnCursor cursor)
+            tracker.Track(index, root, cursor);
     }
 
     private void EnsureIndex()
@@ -360,6 +369,7 @@ public sealed partial class Workspace : IDisposable, IAsyncDisposable
         if (index != null && revision != null) return;
         (revision, index) = Store.AcquireIndex(Current);
         revision = ForkBaseline.Restore(binding, revision, index, Store.Options.PolicyVersion);
+        TrackJournal();
     }
     internal void CheckOpen(CancellationToken ct = default)
     {
@@ -370,6 +380,7 @@ public sealed partial class Workspace : IDisposable, IAsyncDisposable
             fill.Release();
             fill = null;
             revision = ForkBaseline.Restore(binding, revision!, index!, Store.Options.PolicyVersion);
+            TrackJournal();
         }
     }
     private void CheckIdentity()
@@ -384,7 +395,12 @@ public sealed partial class Workspace : IDisposable, IAsyncDisposable
             ForkJournalBytes = current == Current ? binding.ForkJournalBytes : 0 };
         SnapshotStore.Write(Store.WorkspaceFile(Root, ".json"), next);
         binding = next;
-        if (revision?.Id != current) { index = null; revision = null; }
+        if (revision?.Id != current)
+        {
+            if (index != null) Store.JournalTracker?.Forget(index);
+            index = null;
+            revision = null;
+        }
     }
     internal CaptureResult Capture(CancellationToken ct, GenerationId? mergedParent = null, CommitMetadata? metadata = null)
     {
@@ -402,6 +418,7 @@ public sealed partial class Workspace : IDisposable, IAsyncDisposable
             recycleProof.NoteWindow(from, result.Revision.Fork?.Cursor ?? result.Revision.Cursor);
         index = result.Index;
         revision = result.Revision;
+        TrackJournal();
         if (recycleProof != null)
         {
             checkpointDigest = result.ManifestDigest;
@@ -488,6 +505,7 @@ public sealed partial class Workspace : IDisposable, IAsyncDisposable
             recycleProof?.Index.ForgetLease();
             recycleProof = null;
             recyclePool = null;
+            if (index != null) Store.JournalTracker?.Forget(index);
             if (index != null && revision != null) Store.ReleaseIndex(revision, index);
             lease?.Dispose(); lease = null; index = null; revision = null;
         }

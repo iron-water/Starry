@@ -142,7 +142,7 @@ internal static class LogicalChanges
         var head = store.Head(branch);
         using var ws = store.Fork(head, Path.Combine(root, "verify"));
         var actual = ReFS.CaptureManifest(ws.Root, hashContents: true);
-        if (actual.RootHash != store.Manifest(head).RootHash || actual.FileCount != files || actual.LinkCount != 0 ||
+        if (StoreVerification.DiskRoot(ws.Root, actual) != store.Manifest(head).RootHash || actual.FileCount != files || actual.LinkCount != 0 ||
             actual.DirectoryCount != (files + 99L) / 100 || actual.LogicalBytes != (long)files * bytes)
             throw new InvalidDataException("Published manifest and final files disagree.");
         using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);

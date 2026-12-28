@@ -379,6 +379,32 @@ internal static class Verify
 
     public static bool Same(string left, string right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
 
+    // A pinned pre-v3 comparison build only knows flat payload hashes.
+    private static string ManifestDigest(byte[] data)
+    {
+#if STORE_V3
+        return SnapshotStore.ContentDigest(data);
+#else
+        return Convert.ToHexString(SHA256.HashData(data));
+#endif
+    }
+
+    private static bool Matches(Stream stream, TreeEntry entry)
+    {
+        if (stream.Length != entry.Length || entry.Sha256 == null) return false;
+#if STORE_V3
+        return Same(StoreVerification.Digest(stream), entry.Sha256);
+#else
+        return Same(HashStream(stream), entry.Sha256);
+#endif
+    }
+
+    private static bool Matches(string path, TreeEntry entry)
+    {
+        using var file = File.OpenRead(path);
+        return Matches(file, entry);
+    }
+
     /// <summary>Hashes the named files on disk and compares them with the manifest; use <see cref="GenerationFile"/> for stored bytes.</summary>
     public static string Files(SnapshotStore store, GenerationId id, string root, IReadOnlyDictionary<string, string> expected)
     {
@@ -386,14 +412,15 @@ internal static class Verify
         var failures = new List<string>();
         foreach (var (relative, text) in expected.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
-            string expectedHash = HashText(text);
+            byte[] expectedBytes = Encoding.UTF8.GetBytes(text);
+            string expectedHash = Convert.ToHexString(SHA256.HashData(expectedBytes));
             var entry = manifest.GetEntry(relative);
             if (entry is not { Kind: EntryKind.File, Sha256: { } recorded })
             {
                 failures.Add(relative + "=missing-manifest");
                 continue;
             }
-            if (!Same(recorded, expectedHash)) failures.Add(relative + "=manifest");
+            if (entry.Length != expectedBytes.LongLength || !Same(recorded, ManifestDigest(expectedBytes))) failures.Add(relative + "=manifest");
             string disk = Path.Combine(root, entry.RelativePath);
             if (!File.Exists(disk)) failures.Add(relative + "=missing-disk");
             else if (!Same(HashFile(disk), expectedHash)) failures.Add(relative + "=disk");
@@ -445,16 +472,16 @@ internal static class Verify
         foreach (string path in paths)
         {
             var entry = manifest.GetEntry(path);
-            if (entry is not { Kind: EntryKind.File, Sha256: { } expected })
+            if (entry is not { Kind: EntryKind.File, Sha256: not null })
             {
                 failures.Add(path + "=missing-manifest");
                 continue;
             }
             string disk = Path.Combine(root, entry.RelativePath);
             if (!File.Exists(disk)) failures.Add(path + "=missing-disk");
-            else if (!Same(HashFile(disk), expected)) failures.Add(path + "=disk");
+            else if (!Matches(disk, entry)) failures.Add(path + "=disk");
             using var source = store.OpenRead(id, entry.RelativePath);
-            if (!Same(HashStream(source), expected)) failures.Add(path + "=generation");
+            if (!Matches(source, entry)) failures.Add(path + "=generation");
             if (failures.Count >= 6) break;
         }
         return string.Join(';', failures);
@@ -470,15 +497,15 @@ internal static class Verify
         {
             seen.Add(entry.RelativePath);
             if (failures.Count >= 6) return;
-            if (entry.Sha256 is not { } expected)
+            if (entry.Sha256 == null)
             {
                 failures.Add(entry.RelativePath + "=missing-hash");
                 return;
             }
             string disk = Path.Combine(root, entry.RelativePath);
             if (!File.Exists(disk)) failures.Add(entry.RelativePath + "=missing-disk");
-            else if (!Same(HashFile(disk), expected)) failures.Add(entry.RelativePath + "=disk");
-            if (!Same(HashStream(source), expected)) failures.Add(entry.RelativePath + "=generation");
+            else if (!Matches(disk, entry)) failures.Add(entry.RelativePath + "=disk");
+            if (!Matches(source, entry)) failures.Add(entry.RelativePath + "=generation");
         });
         foreach (string path in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
         {

@@ -1,7 +1,4 @@
-using System.IO.Compression;
-using System.Security.Cryptography;
-using System.Text.Json;
-using System.Text.Json.Nodes;
+using System.Reflection;
 using FuFuReFS;
 using FuFuReFS.Store;
 
@@ -242,47 +239,28 @@ internal static class DeltaCompareChecks
                 "including snapshot-only entries reports them in the complete comparison order");
         }
 
-        // ------------------------------------------------------------ unsorted legacy manifests
+        // ------------------------------------------------------------ unordered edits across binary pages
         {
-            string legacy = Directory.CreateDirectory(P("legacy")).FullName;
-            string platform = OperatingSystem.IsWindows() ? "Windows" : "Unix";
-            File.WriteAllText(R(legacy, "format"), JsonSerializer.Serialize("FuFuReFS.Store/1/" + platform));
-            var rootId = new GenerationId(Guid.NewGuid().ToString("N"));
-            var deltaId = new GenerationId(Guid.NewGuid().ToString("N"));
-            object Stored(TreeEntry entry) =>
-                new { Entry = entry, Owner = rootId, Attributes = FileAttributes.Normal, Policy = EntryPolicy.Track };
-            void Write(GenerationId id, GenerationId? parent, object[] updates, string[] removed)
-            {
-                var folder = Directory.CreateDirectory(R(legacy, "generations", id.Value));
-                var old = new { Id = id, Parent = parent, Depth = parent == null ? 0 : 1, PolicyVersion = "1", Updates = updates, Removed = removed };
-                using var data = new MemoryStream();
-                using (var zip = new BrotliStream(data, CompressionLevel.Fastest, true)) JsonSerializer.Serialize(zip, old);
-                using var manifest = File.Create(R(folder.FullName, "manifest.bin"));
-                manifest.Write("FFGEN\x01"u8.ToArray());
-                manifest.Write(SHA256.HashData(data.ToArray()));
-                manifest.Write(data.ToArray());
-            }
-            // "wanted.txt" sorts after "m.txt" and "a.txt", so neither update list is in ordinal order.
-            Write(rootId, null, [
-                Stored(new TreeEntry("wanted.txt", EntryKind.File, 1, 637000000000000000L, Sha256: new string('A', 64))),
-                Stored(new TreeEntry("m.txt", EntryKind.File, 1, 637000000000000000L, Sha256: new string('B', 64))),
-                Stored(new TreeEntry("a.txt", EntryKind.File, 1, 637000000000000000L, Sha256: new string('C', 64)))
-            ], []);
-            Write(deltaId, rootId, [
-                Stored(new TreeEntry("z.txt", EntryKind.File, 1, 637000000000000000L, Sha256: new string('E', 64))),
-                Stored(new TreeEntry("m.txt", EntryKind.File, 2, 637000000000000001L, Sha256: new string('D', 64)))
-            ], ["a.txt"]);
-            var migrated = SnapshotStore.Open(legacy);
-            var forward = migrated.DiffLogicalDelta(rootId, deltaId);
+            var directory = Directory.CreateDirectory(P("unordered-source")).FullName;
+            foreach (var name in new[] { "wanted.txt", "m.txt", "a.txt" }) File.WriteAllText(R(directory, name), "a");
+            var paged = SnapshotStore.Open(P("unordered-db"));
+            var rootId = paged.Initialize("main", directory);
+            using var edit = paged.BeginChanges("main", rootId);
+            edit.Write("z.txt", "z"u8);
+            edit.Write("m.txt", "mm"u8);
+            edit.Delete("a.txt");
+            var deltaId = edit.Commit().Head;
+            paged = SnapshotStore.Open(paged.Root);
+            var forward = paged.DiffLogicalDelta(rootId, deltaId);
             Check(forward is { Mode: GenerationDeltaMode.Delta, FromGenerations: 0, ToGenerations: 1 } &&
-                forward.CommonAncestor == rootId && forward.Changes.SequenceEqual(migrated.DiffLogical(rootId, deltaId)) &&
+                forward.CommonAncestor == rootId && forward.Changes.SequenceEqual(paged.DiffLogical(rootId, deltaId)) &&
                 forward.Changes.Select(c => c.RelativePath).SequenceEqual(["a.txt", "m.txt", "z.txt"]) &&
                 forward.Changes[0] is { Before: { Kind: EntryKind.File }, After: null } &&
                 forward.Changes[2] is { Before: null, After: { Kind: EntryKind.File } },
-                "an unordered legacy delta folds to the same changes as the complete comparison");
-            var backward = migrated.DiffLogicalDelta(deltaId, rootId);
+                "an unordered page delta folds to the same changes as the complete comparison");
+            var backward = paged.DiffLogicalDelta(deltaId, rootId);
             Check(backward is { Mode: GenerationDeltaMode.Delta, FromGenerations: 1, ToGenerations: 0 } &&
-                backward.CommonAncestor == rootId && backward.Changes.SequenceEqual(migrated.DiffLogical(deltaId, rootId)) &&
+                backward.CommonAncestor == rootId && backward.Changes.SequenceEqual(paged.DiffLogical(deltaId, rootId)) &&
                 backward.Changes.Select(c => c.RelativePath).SequenceEqual(["a.txt", "m.txt", "z.txt"]) &&
                 backward.Changes[0] is { Before: null, After: { Kind: EntryKind.File } },
                 "the reverse direction folds the same unordered names");
@@ -304,36 +282,27 @@ internal static class DeltaCompareChecks
             }
             Check(overlayStore.GetRevision(changed).StorageParent == seed && overlayStore.GetRevision(changed).Depth == 1,
                 "the overlay fixture is one storage delta above its root");
-            // The delta manifest is rewritten with a complete identity vector, exactly like a fork overlay
-            // authored by a forked workspace: replaying it rebinds the file identity of every inherited entry.
-            int slots = overlayStore.Manifest(seed).Entries.Count;
-            var vector = new byte[16 * slots];
-            var assigned = new List<Guid>();
-            for (int i = 0; i < slots; i++)
-            {
-                var id = Guid.NewGuid();
-                assigned.Add(id);
-                id.ToByteArray().CopyTo(vector, 16 * i);
-            }
-            var rootId = Guid.NewGuid();
+            // Exercise the real page writer with a synthetic fork vector even on a volume without USN.
+            // Keep this test-only access private so the production API cannot rewrite existing generations.
+            var assigned = new[] { Guid.NewGuid(), Guid.NewGuid() };
+            var vector = assigned.SelectMany(id => id.ToByteArray()).ToArray();
             string manifest = R(overlayStore.Root, "generations", changed.Value, "manifest.bin");
-            File.SetAttributes(manifest, File.GetAttributes(manifest) & ~FileAttributes.ReadOnly);
-            try
-            {
-                var document = JsonNode.Parse(ReadManifestPayload(manifest))!.AsObject();
-                // The forked checkpoint recorded the inherited file's fresh volume identity as an update.
-                // Dropping it leaves the name inherited, so the overlay rebinds it like every other
-                // inherited name the overlay generation does not restate.
-                var updates = document["Updates"]!.AsArray();
-                foreach (var stale in updates.Where(item => item!["Entry"]!["RelativePath"]!.GetValue<string>() == "keep.txt").ToArray())
-                    updates.Remove(stale);
-                document["Fork"] = new JsonObject
-                {
-                    ["RootId"] = rootId.ToString(), ["Cursor"] = null, ["ParentIds"] = Convert.ToBase64String(vector)
-                };
-                File.WriteAllBytes(manifest, RebuildManifest(document.ToJsonString()));
-            }
-            finally { File.SetAttributes(manifest, File.GetAttributes(manifest) | FileAttributes.ReadOnly); }
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var revision = typeof(SnapshotStore).GetMethod("ReadRevision", flags)!.Invoke(overlayStore, [changed])!;
+            var type = revision.GetType();
+            var updates = (Array)type.GetProperty("Updates")!.GetValue(revision)!;
+            var row = updates.Cast<object>().Single(item =>
+                ((TreeEntry)item.GetType().GetProperty("Entry")!.GetValue(item)!).RelativePath == "app.txt");
+            var onlyChanged = Array.CreateInstance(row.GetType(), 1);
+            onlyChanged.SetValue(row, 0);
+            type.GetProperty("Updates")!.SetValue(revision, onlyChanged);
+            var fork = type.GetProperty("Fork")!;
+            fork.SetValue(revision, Activator.CreateInstance(fork.PropertyType, Guid.NewGuid(), null, vector));
+            type.GetProperty("RootId")!.SetValue(revision, null);
+            type.GetProperty("Cursor")!.SetValue(revision, null);
+            typeof(SnapshotStore).GetMethod("WriteManifest", flags)!.Invoke(overlayStore,
+                [manifest, revision, CancellationToken.None, null]);
+            overlayStore = SnapshotStore.Open(overlayStore.Root);
             var overlay = overlayStore.DiffLogicalDelta(seed, changed);
             Check(overlay is { Mode: GenerationDeltaMode.Full, Fallback: GenerationDeltaFallback.ForkIdentityOverlay } &&
                 overlay.FallbackReason is { Length: > 0 } && overlay.CommonAncestor == seed && overlay.FromGenerations == 0 &&
@@ -387,29 +356,5 @@ internal static class DeltaCompareChecks
             File.WriteAllBytes(target, File.ReadAllBytes(file));
             File.SetLastWriteTimeUtc(target, File.GetLastWriteTimeUtc(file));
         }
-    }
-
-    // Reads the Brotli-compressed revision document of a stored manifest: six magic bytes, the digest of the
-    // payload, then the payload itself.
-    private static string ReadManifestPayload(string manifest)
-    {
-        byte[] raw = File.ReadAllBytes(manifest);
-        using var payload = new MemoryStream(raw, 38, raw.Length - 38);
-        using var brotli = new BrotliStream(payload, CompressionMode.Decompress);
-        using var reader = new StreamReader(brotli);
-        return reader.ReadToEnd();
-    }
-
-    // Writes the same manifest layout back so the stored revision stays checksum-valid.
-    private static byte[] RebuildManifest(string document)
-    {
-        using var compressed = new MemoryStream();
-        using (var brotli = new BrotliStream(compressed, CompressionLevel.Fastest, true))
-            brotli.Write(System.Text.Encoding.UTF8.GetBytes(document));
-        using var result = new MemoryStream();
-        result.Write("FFGEN\x02"u8);
-        result.Write(SHA256.HashData(compressed.ToArray()));
-        result.Write(compressed.ToArray());
-        return result.ToArray();
     }
 }

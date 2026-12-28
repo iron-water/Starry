@@ -14,7 +14,8 @@ public sealed record LocalBackupOptions
     /// snapshot under the same backup root already exported, when the recorded restore path, content digest,
     /// length, last-write tick and portable attributes still match the current source. Metadata is always
     /// read and chunked from source. Before a receipt is reused the stored recipe, every chunk, the Merkle
-    /// root and the whole-file SHA-256 are verified through the chunk store under the backup root lock; an
+    /// root and the whole-file SHA-256 are verified through the chunk store under the backup root lock.
+    /// Large payloads also have their Store root recomputed from the verified chunk stream. An
     /// object that fails verification is never reused and the export falls back to a source read, which
     /// rejects a damaged stored object instead of publishing a new snapshot that references it.
     /// </summary>
@@ -65,27 +66,42 @@ public static partial class LocalBackup
         /// exact current source timestamp and attributes. <paramref name="rejected"/> reports that a candidate
         /// existed but its stored object failed verification.
         /// </summary>
-        internal bool TrySelect(string[] paths, (long Ticks, FileAttributes Attributes)[] sources, string sha,
+        internal bool TrySelect(string[] paths, (long Ticks, FileAttributes Attributes)[] sources, string digest,
             long length, ChunkStore chunks, CancellationToken ct, out ChunkReceipt receipt, out bool rejected)
         {
             receipt = null!;
             rejected = false;
             if (paths.Length == 0 || paths.Length != sources.Length) return false;
             if (!entries.TryGetValue(paths[0], out var first)) return false;
-            var candidates = new List<LocalBackupEntry>();
-            foreach (var prior in first)
-                if (PriorMatches(prior, sha, length, sources[0])) candidates.Add(prior);
-            if (candidates.Count == 0) return false;
-            for (int i = 1; i < paths.Length; i++)
-                if (!entries.TryGetValue(paths[i], out var known) ||
-                    !known.Exists(prior => PriorMatches(prior, sha, length, sources[i]))) return false;
-            foreach (var candidate in candidates)
+            foreach (var candidate in first)
             {
                 ct.ThrowIfCancellationRequested();
+                if (candidate.Receipt.Length != length || candidate.LastWriteUtcTicks != sources[0].Ticks ||
+                    candidate.Attributes != sources[0].Attributes ||
+                    length < PayloadHash.Block && candidate.Receipt.Sha256 != digest) continue;
+                // A large payload's flat hash is unknown until replay. Every alias must match this
+                // exact candidate object in addition to the source metadata for its own path.
+                bool matches = true;
+                for (int i = 1; i < paths.Length; i++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var source = sources[i];
+                    if (entries.TryGetValue(paths[i], out var known) && known.Exists(prior =>
+                        prior.LastWriteUtcTicks == source.Ticks && prior.Attributes == source.Attributes &&
+                        SameObject(prior.Receipt, candidate.Receipt))) continue;
+                    matches = false;
+                    break;
+                }
+                if (!matches) continue;
                 try
                 {
-                    // Full stored-object verification: chunk lengths, chunk SHA-256, Merkle root and file SHA-256.
-                    chunks.CopyTo(candidate.Receipt, Stream.Null, ct);
+                    using var blocks = length >= PayloadHash.Block ? new PayloadDigestStream(length, ct) : null;
+                    chunks.CopyTo(candidate.Receipt, blocks ?? Stream.Null, ct);
+                    if (blocks != null && blocks.Finish() != digest)
+                    {
+                        rejected = true;
+                        continue;
+                    }
                 }
                 catch (Exception e) when (e is InvalidDataException or IOException)
                 {
@@ -98,12 +114,6 @@ public static partial class LocalBackup
             }
             return false;
         }
-
-        private static bool PriorMatches(LocalBackupEntry prior, string sha, long length,
-            (long Ticks, FileAttributes Attributes) source) =>
-            string.Equals(prior.Receipt.Sha256, sha, StringComparison.Ordinal) &&
-            prior.Receipt.Length == length && prior.LastWriteUtcTicks == source.Ticks &&
-            prior.Attributes == source.Attributes;
     }
 
     private static ReuseIndex LoadReuseIndex(string root, CancellationToken ct) => ReuseIndex.Load(root, ct);

@@ -152,7 +152,7 @@ public sealed class UnifiedPatchDocument
 }
 
 /// <summary>Planned outcome for one patch file section. Lengths and digests are computed from the
-/// exact expected head and validated result bytes, not from the patch text.</summary>
+/// exact expected head and validated result bytes. Both digests are whole-file SHA-256.</summary>
 public sealed record UnifiedPatchFileChange
 {
     public required string Path { get; init; }

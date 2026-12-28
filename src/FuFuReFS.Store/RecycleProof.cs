@@ -63,7 +63,7 @@ internal sealed class RecycleProof(Revision basis, DirectoryIndex index, StoreOp
         if (checkpoint == Basis.Cursor) checkpointFiles?.Remove(path);
     }
 
-    internal void FenceCheckpoint(ChangeJournal journal, CancellationToken ct)
+    internal void FenceCheckpoint(JournalWindow journal, CancellationToken ct)
     {
         if (checkpointFiles is not { Count: > 0 } files || checkpoint is not { } since || since == Basis.Cursor) return;
         journal.Read(since, (change, _) =>
@@ -96,16 +96,28 @@ internal sealed class RecycleProof(Revision basis, DirectoryIndex index, StoreOp
         info.Id is Guid id && Index.Names.ContainsKey(id) && Target(name) is { Entry.Kind: EntryKind.File } target &&
         target.Path == name && target.Entry.Length == info.Length && target.Entry.LastWriteUtcTicks == info.UtcTicks;
 
+    private ResidentJournal? tracker;
+    private ResidentJournal.IdleGuard? guard;
+    internal void WatchIdle(SnapshotStore store)
+    {
+        tracker = store.JournalTracker;
+        guard = tracker == null ? null : new();
+        if (Basis.Cursor is UsnCursor from) tracker?.Track(Index, RootId, from, guard);
+    }
+
     internal void VerifyIdle(string path, CancellationToken ct)
     {
         ReFS.NoLinks(path);
-        using var journal = options.OpenJournal(path);
+        guard?.Check();
+        using var journal = tracker?.TryOpen(path, RootId, Index, Basis.Cursor!.Value, ct) ??
+            new JournalWindow(options.OpenJournal(path));
         journal.Read(Basis.Cursor!.Value, (change, _) =>
         {
             if (change.FileId == RootId) CheckRootMove(change);
             else if (Index.Names.ContainsKey(change.FileId) || change.ParentId == RootId || Index.Names.ContainsKey(change.ParentId))
                 throw new InvalidDataException("Private recycled tree changed before delivery.");
         }, ct, options.JournalScanLimit);
+        guard?.Check();
         if (Native.FileIdentity(path) != RootId) throw new InvalidDataException("Recycled root was replaced.");
         Basis = Basis with { Cursor = journal.Cursor };
     }
@@ -138,7 +150,7 @@ internal sealed class RecycleProof(Revision basis, DirectoryIndex index, StoreOp
         foreach (var item in rebound.Values) if (item != null) Index.Set(item.Path, item);
         if (Index.Ambiguous || Index.Names.Count != Index.Items.Count || Index.Names.ContainsKey(RootId) || Index.Names.ContainsKey(Guid.Empty))
             throw new InvalidDataException("Duplicate or missing recycled identity.");
-        // Topology edits may change the ordinal positions in the v2 identity vector. Ordinary edits
+        // Topology edits may change the ordinal positions in the fork identity vector. Ordinary edits
         // change only the replaced slots. Never mutate an array already referenced by a checkpoint.
         if (topology || identities && offsets == null)
         {

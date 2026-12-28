@@ -72,6 +72,8 @@ public sealed partial class SnapshotStore
             }
             if (meter != null) meter.FallbackReason = "Initial files changed or the import journal lost continuity.";
             ReFS.DeleteDirectory(Path.Combine(DirectoryName!, "files"), store.Options.CloneOptions.MaxParallelism, ct);
+            string tables = Path.Combine(DirectoryName!, "merkle");
+            if (Directory.Exists(tables)) ReFS.DeleteDirectory(tables, store.Options.CloneOptions.MaxParallelism, ct);
             saved = null;
         }
 
@@ -102,6 +104,17 @@ public sealed partial class SnapshotStore
             uint cluster = ReFS.ClusterForTree(root, parent, options.Mode);
             if (cluster == 0) return null;
             ct.ThrowIfCancellationRequested();
+            if (file.Prior is { Entry.Kind: EntryKind.File, Entry.Length: >= PayloadHash.Block } prior &&
+                file.Info.Length >= PayloadHash.Block && PayloadHash.Block % cluster == 0 &&
+                (file.Info.Attributes & FileAttributes.SparseFile) == 0 && (prior.Attributes & FileAttributes.SparseFile) == 0 &&
+                string.Equals(ReFS.Probe(root).FileSystem, "ReFS", StringComparison.OrdinalIgnoreCase))
+            {
+                string digest = store.StageDelta(file, source, CreateStage(id), cluster, scan, ct);
+                if (file.Info.Length != prior.Entry.Length || digest != prior.Entry.Sha256)
+                    if (file.Info.Length != file.Old?.Entry.Length || digest != file.Old.Entry.Sha256)
+                        PreparedPath = file.Path;
+                return digest;
+            }
             string destination = Path.Combine(CreateStage(id), "files");
             string path = ReFS.CheckedRelative(file.Path);
             ReFS.PrivateDirectory(Path.GetDirectoryName(Path.Combine(destination, path))!);
@@ -114,7 +127,7 @@ public sealed partial class SnapshotStore
                     () =>
                     {
                         long start = scan == null ? 0 : Stopwatch.GetTimestamp();
-                        original = ReFS.HashFile(source, ct, out long bytes, HashBufferSize(entry.Length), readAhead: false);
+                        original = PayloadHash.Digest(source, ct, out long bytes);
                         scan?.Hashed(start, bytes);
                         if (bytes != entry.Length) throw new IOException("Source length changed during scan: " + path);
                     },
@@ -133,8 +146,13 @@ public sealed partial class SnapshotStore
             }
             ct.ThrowIfCancellationRequested();
             if (original == null || staged != original) throw new IOException("File changed during checkpoint: " + path);
-            if (original == file.Prior?.Entry.Sha256 || original == file.Old?.Entry.Sha256)
+            if (entry.Length == file.Prior?.Entry.Length && original == file.Prior.Entry.Sha256 ||
+                entry.Length == file.Old?.Entry.Length && original == file.Old.Entry.Sha256)
+            {
                 ReFS.DeleteDirectory(destination); // Keep the previous immutable owner.
+                string tables = Path.Combine(DirectoryName!, "merkle");
+                if (Directory.Exists(tables)) ReFS.DeleteDirectory(tables);
+            }
             else PreparedPath = path;
             return original;
         }

@@ -283,7 +283,7 @@ public sealed partial class WarmPool : IDisposable, IAsyncDisposable
     {
         ThrowIfDisposed();
         if (count < 0) throw new ArgumentOutOfRangeException(nameof(count));
-        if (!options.Enabled || count == 0 || options.Capacity == 0)
+        if (!options.Enabled || count == 0 || options.Capacity == 0 || (restartManaged && restartOwner == null))
             return new WarmPoolReport(0, 0, ReadyCount, Skipped: true, options.Enabled ? "capacity-zero" : "disabled");
 
         if (Interlocked.Increment(ref warmRequests) > options.MaxConcurrency + options.QueueLimit)
@@ -365,10 +365,11 @@ public sealed partial class WarmPool : IDisposable, IAsyncDisposable
         ThrowIfDisposed();
         cancellationToken.ThrowIfCancellationRequested();
         var target = NormalizeDirectoryPath(destination, nameof(destination));
+        if (restartManaged) CheckManagedDestination(target);
         ValidateRentDestination(target);
 
         bool staleIdle = false;
-        bool usePool = preferWarm && options.Enabled && options.Capacity > 0;
+        bool usePool = preferWarm && options.Enabled && options.Capacity > 0 && (!restartManaged || restartOwner != null);
         if (usePool && Enter(requireReady: true))
         {
             try
@@ -446,7 +447,8 @@ public sealed partial class WarmPool : IDisposable, IAsyncDisposable
         DeleteEntries(pending);
 
         // Only the unique child created by this instance is reclaimed. The base directory is left for other pools.
-        if (poolRoot != null && StillOwned(poolRoot, null)) DeletePrivateRoot(poolRoot, registered);
+        if (restartOwner != null) ReleaseRestartOwner(restartOwner);
+        else if (poolRoot != null && StillOwned(poolRoot, null)) DeletePrivateRoot(poolRoot, registered);
 
         lifetime.Dispose();
         idle.Dispose();
@@ -490,9 +492,12 @@ public sealed partial class WarmPool : IDisposable, IAsyncDisposable
             try
             {
                 if (registered) CheckPoolRoot();
-                var index = store.PrepareFork(head, path, cancellationToken, out var tracking);
+                ForkBaseline? tracking;
+                var index = restartManaged ? PrepareRestartFork(head, ref path, cancellationToken, out tracking)
+                    : store.PrepareFork(head, path, cancellationToken, out tracking);
                 materialized = true;
                 cancellationToken.ThrowIfCancellationRequested();
+                if (restartManaged && tracking == null) break;
                 var entry = new WarmEntry(path, head, index, tracking, Epoch: NextEpoch());
                 if (registered && tracking != null && index.LinkCount == 0)
                 {
@@ -580,9 +585,10 @@ public sealed partial class WarmPool : IDisposable, IAsyncDisposable
                 Interlocked.Increment(ref evicted);
                 return null;
             }
+            if (restartManaged) CheckEntry(restartOwner!, entry.Path, entry.Recycled!.RootId);
             store.MovePoolTree(entry.Path, destination, StorePhase.MoveFromPool);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException || restartManaged && RestartUnavailable(ex))
         {
             DeleteEntry(entry);
             return null;
@@ -907,11 +913,16 @@ public sealed partial class WarmPool : IDisposable, IAsyncDisposable
         if (poolRoot is null || !IsUnder(path, poolRoot)) return false;
         try
         {
+            if (restartManaged)
+            {
+                if (restartOwner == null) return false;
+                CheckRestartRoot(restartOwner);
+                CheckEntry(restartOwner, path, PoolRestartKey.DirectoryId(path));
+            }
             ReFS.DeleteDirectory(path);
             return true;
         }
-        catch (IOException) { return false; }
-        catch (UnauthorizedAccessException) { return false; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException || restartManaged && RestartUnavailable(e)) { return false; }
     }
 
     private static void DeletePrivateRoot(string path, bool onlyIfEmpty)

@@ -7,5 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/FuFuReFS.Store/FuFuReFS.Store.csproj" />
+    <ProjectReference Include="../../src/FuFuReFS.Client/FuFuReFS.Client.csproj" />
+    <ProjectReference Include="../../src/FuFuReFS.Daemon/FuFuReFS.Daemon.csproj" />
   </ItemGroup>
 </Project>

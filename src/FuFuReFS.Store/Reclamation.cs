@@ -6,7 +6,12 @@ public sealed record ReclaimReceipt(bool Queued, string? Reason, long LogicalByt
 public sealed partial class Workspace
 {
     /// <summary>Stop all writers first. Detaches caller-owned roots. Falls back to Destroy when admission fails.</summary>
-    public ReclaimReceipt DestroyDeferred(CancellationToken ct = default)
+    public ReclaimReceipt DestroyDeferred(CancellationToken ct = default) => Retire(ct, destroyOnFailure: true);
+
+    /// <summary>On admission failure keep ownership and let the caller retry after draining the queue.</summary>
+    public ReclaimReceipt TryDestroyDeferred(CancellationToken ct = default) => Retire(ct, destroyOnFailure: false);
+
+    private ReclaimReceipt Retire(CancellationToken ct, bool destroyOnFailure)
     {
         lock (Gate)
         {
@@ -14,6 +19,7 @@ public sealed partial class Workspace
             ct.ThrowIfCancellationRequested();
             if (!binding.Owned || binding.Identity == null)
             {
+                if (!destroyOnFailure) return new(false, binding.Owned ? "identity-unavailable" : "not-owned", 0);
                 Destroy(ct);
                 return new(false, binding.Owned ? "identity-unavailable" : "detached", 0);
             }
@@ -22,7 +28,7 @@ public sealed partial class Workspace
             ReclaimReceipt result;
             using (Store.Enter(ct)) result = Store.TryRetire(binding, revision, index, ct);
             if (result.Queued) Dispose();
-            else Destroy(ct);
+            else if (destroyOnFailure) Destroy(ct);
             return result;
         }
     }
@@ -97,7 +103,7 @@ public sealed partial class SnapshotStore
             return new(false, "move-failed: " + e.Message, bytes);
         }
         FinishMove(target, intent);
-        ScheduleSweep();
+        if (!Options.ManualReclaimDrain) ScheduleSweep();
         return new(true, null, bytes);
     }
 
@@ -260,7 +266,7 @@ public sealed partial class SnapshotStore
         using var gate = Admission(default);
         ReFS.NoLinks(Trash);
         FinishMoves();
-        if (Directory.EnumerateFiles(Trash, "*.json").Any()) ScheduleSweep();
+        if (!Options.ManualReclaimDrain && Directory.EnumerateFiles(Trash, "*.json").Any()) ScheduleSweep();
     }
 
     private Task<IReadOnlyList<string>> ScheduleSweep()

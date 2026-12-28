@@ -137,17 +137,22 @@ public sealed partial class SnapshotStore
                 if (decision == MergeOutput.Delete) { File.Delete(destination); continue; }
                 if (merged.FileCount >= Options.MaxFiles) throw new NotSupportedException("Merged tree exceeds file count limit.");
                 if (decision != MergeOutput.Written) throw new InvalidDataException("Unknown content merge decision.");
-                string digest = Convert.ToHexString(hash.GetHashAndReset());
-                if (bytes != null && (bytes.LongLength != decisionBytes!.Length || digest != decisionBytes.Sha256))
+                // Merge session receipts use whole-file SHA-256. Verify the emitted bytes against the
+                // sealed file, deriving the manifest digest and leaf table in that same readback.
+                string flat = Convert.ToHexString(hash.GetHashAndReset());
+                if (bytes != null && (bytes.LongLength != decisionBytes!.Length || flat != decisionBytes.Sha256))
                     throw new InvalidDataException("Damaged explicit merge resolution: " + path);
-                if (ReFS.HashFile(destination, ct) != digest) throw new InvalidDataException("Staged merge mismatch: " + path);
                 var info = new FileInfo(destination);
+                File.SetAttributes(destination, info.Attributes | FileAttributes.ReadOnly);
+                using var sealedFile = File.OpenRead(destination);
+                var hashes = PayloadDigestStream.HashFile(sealedFile, info.Length, ct);
+                if (hashes.Sha256 != flat) throw new InvalidDataException("Staged merge mismatch: " + path);
+                if (hashes.Leaves != null) PayloadHash.Save(stage, path, info.Length, hashes.Leaves, sealedFile.SafeFileHandle);
                 var template = ours.Items.GetValueOrDefault(path) is { Entry.Kind: EntryKind.File } mine ? mine :
                     theirs.Items.GetValueOrDefault(path) is { Entry.Kind: EntryKind.File } other ? other :
                     new Item(new TreeEntry(path, EntryKind.File), id, FileAttributes.Normal, EntryPolicy.Track) { LogicalId = Guid.NewGuid() };
                 var stored = template.Entry with { RelativePath = path, FileId = null, Length = info.Length,
-                    LastWriteUtcTicks = info.LastWriteTimeUtc.Ticks, Sha256 = digest };
-                File.SetAttributes(destination, info.Attributes | FileAttributes.ReadOnly);
+                    LastWriteUtcTicks = info.LastWriteTimeUtc.Ticks, Sha256 = hashes.Digest };
                 merged.Set(path, template with { Entry = stored, Owner = id, OwnerPath = null });
             }
             var identities = new HashSet<Guid>();

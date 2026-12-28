@@ -56,7 +56,7 @@ dotnet run --project benchmarks\FollowUp\FollowUp.csproj -c Release --no-build -
    - `mkdir`：创建空目录 `scenario-mkdir`；
    - `modify`：改写 `d000/f000000.txt`；
    - `rename`：把 `rename-100` 改名为 `renamed-100`。
-5. 只计时 `Workspace.Checkpoint()`；SHA-256 校验不计入 `ms`（`rename` 的目录摘要在移动前后各算一次）。
+5. 只计时 `Workspace.Checkpoint()`；内容校验不计入 `ms`（`rename` 的目录摘要在移动前后各算一次）。
 
 选项：
 
@@ -75,7 +75,7 @@ checkpoints,checkpoint,mkdir,true,<ms>,<changed>,incremental=<bool>;journalRecor
 
 - `incremental` / `journalRecords` / `fallback` 直接来自返回的 `Checkpoint`。目录新建或改名可能触发拓扑回退，
   `incremental=false` 是**被记录的事实**，不是基准失败。
-- `hashed` 是本次实际计算 SHA-256 的文件数，`reused` 是沿用旧哈希的未变文件数，`scannedDirs` 是重扫的目录数；
+- `hashed` 是本次计算 Store 摘要的文件数，`reused` 是沿用旧哈希的未变文件数，`scannedDirs` 是重扫的目录数；
   这三个字段只在引用含 `StreamingMerge.cs` 的新源码时出现（见下文 `STREAM_MERGE`）。
 - 校验项：`mkdir` 看新代与目录条目；`modify` 看该文件 manifest、磁盘、代内内容；`rename` 看改名前后目录摘要一致、
   新目录下 100 个文件的 manifest 与磁盘、另抽查 3 个文件的代内内容；`--full-verify` 额外逐文件读取工作区和代。
@@ -131,7 +131,7 @@ dotnet run --project benchmarks\FollowUp\FollowUp.csproj -c Release --no-build -
   `totalRents`、`warmAdopted`、`warmCold`、`coldRatio`、`counterCold`、`counterAdopted`、`intervalMs`、
   `built`、`evicted`、`queueRejected`、`directRents`、`avgWarmMs` / `p50WarmMs`、`avgWarmColdMs` /
   `p50WarmColdMs`、`avgDirectMs` / `p50DirectMs`、`head`；新源码还会带 `advanced` / `advanceFailed`。
-- 检查项：每次租用的 `Base` 必须等于当时的头；抽样文件在磁盘和代内都匹配 manifest 的 SHA-256；warm 池
+- 检查项：每次租用的 `Base` 必须等于当时的头；抽样文件在磁盘和代内都匹配 manifest 的长度和内容摘要；warm 池
   `ColdRents` 不得倒退；`counters` 要求实际租用数等于 `publishes × rents-per-publish`、`Adopted`/`ColdRents`
   与逐次 `fromWarm` 汇总一致、direct 池 `ColdRents` 等于直接租用次数；`head` 要求分支头停留在最后一轮发布结果。
 
@@ -236,7 +236,7 @@ Import-Csv current-checkpoints.csv |
 - 每个命令只操作 `<parent>/ff-followup-<command>-<guid12>` 子树，不会触碰 `<parent>` 之外的内容
   （仍不要把父目录指向重要数据）。
 - 种子内容固定，`info,seed` 行给出基础文件树的 SHA-256 摘要。
-- 校验统一用 SHA-256：manifest 记录、磁盘文件、代内内容、抽样文件和改名目录的 100 个文件。
+- 对照 Store v3 清单时，磁盘和代内内容均按实际长度验证：小于 1 MiB 使用整文件 SHA-256，达到 1 MiB 使用固定块 Merkle 根。通过 `FuFuReFSSourceRoot` 指向旧版源码时仍按旧版平坦摘要验证。外部种子、合并结果及改名目录的聚合摘要保持原 SHA-256 口径。
 - 正常结束递归删除隔离目录（先清除只读属性，最多重试 10 次）；传 `--keep` 或中途抛异常时保留目录，
   并把路径打到 stderr，需要手工清理。
 

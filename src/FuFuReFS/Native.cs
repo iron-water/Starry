@@ -564,6 +564,26 @@ internal static unsafe class Native
         return false;
     }
 
+    // The original handle remains open and denies writes while the additional overlapped handle is used.
+    [DllImport("kernel32", ExactSpelling = true, SetLastError = true)]
+    private static extern SafeFileHandle ReOpenFile(SafeFileHandle file, uint access, uint sharing, uint flags);
+
+    internal static SafeFileHandle? TryParallelRead(SafeFileHandle file)
+    {
+        const uint overlapped = 0x40000000;
+        var reader = ReOpenFile(file, FileReadData | FileReadAttributes | Synchronize, FileShareRead, overlapped);
+        if (!reader.IsInvalid) return reader;
+        reader.Dispose();
+        return null;
+    }
+
+    internal static void FlushPayload(SafeFileHandle handle)
+    {
+        IoStatusBlock io = default;
+        int status = NtFlushBuffersFileEx(handle, FlushFileDataOnly, 0, 0, &io);
+        if (status != 0) RandomAccess.FlushToDisk(handle);
+    }
+
     internal static bool TryEstablishFileUsn(SafeFileHandle handle, bool flushPageCache, out long usn)
     {
         usn = 0;

@@ -1,7 +1,4 @@
-using System.IO.Compression;
-using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using FuFuReFS;
 using FuFuReFS.Store;
 
@@ -362,39 +359,22 @@ internal static class FileHistoryChecks
                 "the renamed bytes stay reachable through their owner and the original generation still owns them");
         }
 
-        // ---------------------------------------------------------------- large legacy manifest lookups
+        // Exercise page boundaries and a name written out of lexical order without creating thousands of payloads.
         {
-            string legacy = P("legacy-large");
-            Directory.CreateDirectory(legacy);
-            string platform = OperatingSystem.IsWindows() ? "Windows" : "Unix";
-            File.WriteAllText(Path.Combine(legacy, "format"), JsonSerializer.Serialize("FuFuReFS.Store/1/" + platform));
-            var id = new GenerationId(Guid.NewGuid().ToString("N"));
-            var folder = Directory.CreateDirectory(Path.Combine(legacy, "generations", id.Value));
-            const int count = 4097;
-            var updates = new List<object>(count);
-            for (int i = 0; i < count; i++)
-            {
-                // "wanted.txt" sorts after every filler name but sits first, so a binary search cannot find it.
-                string name = i == 0 ? "wanted.txt" : $"n{i:D5}.txt";
-                var entry = new TreeEntry(name, EntryKind.File, 1, 637000000000000000L, Sha256: new string('A', 64));
-                updates.Add(new { Entry = entry, Owner = id, Attributes = FileAttributes.Normal, Policy = EntryPolicy.Track });
-            }
-            var old = new { Id = id, Parent = (GenerationId?)null, Depth = 0, PolicyVersion = "1", Updates = updates, Removed = Array.Empty<string>() };
-            using var data = new MemoryStream();
-            using (var zip = new BrotliStream(data, CompressionLevel.Fastest, true)) JsonSerializer.Serialize(zip, old);
-            using (var manifest = File.Create(Path.Combine(folder.FullName, "manifest.bin")))
-            {
-                manifest.Write("FFGEN\x01"u8);
-                manifest.Write(SHA256.HashData(data.ToArray()));
-                manifest.Write(data.ToArray());
-            }
-            var migrated = SnapshotStore.Open(legacy);
-            var legacyPage = migrated.GetFileHistory(id, "wanted.txt");
-            Check(legacyPage.Versions.Count == 1 && legacyPage.Versions[0].Entry?.RelativePath == "wanted.txt" &&
-                legacyPage.Versions[0].Change == FileChangeKind.Unverified && legacyPage.Stop == HistoryStop.Truncated,
-                "a large unsorted legacy manifest still resolves its names instead of reporting absence");
-            Check(migrated.GetFileHistory(id, "n04000.txt").Versions.Count == 1 && migrated.GetFileHistory(id, "absent.txt").Versions.Count == 0,
-                "a large legacy lookup still distinguishes present and absent names");
+            string folder = Directory.CreateDirectory(P("wide-source")).FullName;
+            File.WriteAllText(Path.Combine(folder, "wanted.txt"), "A");
+            var wide = SnapshotStore.Open(P("wide-store"));
+            var first = wide.Initialize("main", folder);
+            using var add = wide.BeginChanges("main", first);
+            for (int i = 4096; i > 0; i--) add.Copy("wanted.txt", $"n{i:D5}.txt");
+            var id = add.Commit().Head;
+            var reopened = SnapshotStore.Open(wide.Root);
+            var page = reopened.GetFileHistory(id, "wanted.txt");
+            Check(page.Versions.Count == 1 && page.Versions[0].Generation == first &&
+                page.Versions[0].Entry?.RelativePath == "wanted.txt" && page.Versions[0].Change == FileChangeKind.Created,
+                "a rewritten leaf preserves the original generation for an unchanged row");
+            Check(reopened.GetFileHistory(id, "n04000.txt").Versions.Count == 1 && reopened.GetFileHistory(id, "absent.txt").Versions.Count == 0,
+                "a large page index distinguishes present and absent names");
         }
     }
 }

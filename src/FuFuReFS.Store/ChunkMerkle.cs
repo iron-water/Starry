@@ -27,7 +27,7 @@ public sealed partial class ChunkStore
     // Incremental binary tree, one pending left child per level. Never duplicate odd leaves.
     // Leaf = H(0 || u32LE(size) || chunk SHA), node = H(1 || left || right).
     // Root = H(2 || u64LE(total) || u32LE(count) || remaining subtrees in left-to-right order).
-    private sealed class Merkle
+    internal sealed class Merkle
     {
         private readonly byte[] pending = new byte[32 * 31];
         internal int Count { get; private set; }

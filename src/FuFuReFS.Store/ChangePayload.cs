@@ -7,16 +7,17 @@ namespace FuFuReFS.Store;
 
 public sealed partial class SnapshotStore
 {
-    // Literal slices refer to private queue buffers. Source slices are always disjoint and ordered,
-    // so even a batch of splices needs just one sequential pass over the original immutable bytes.
-    private readonly record struct Piece(long Offset, long Length, byte[]? Literal, ChangeSet.FrozenInput? Input = null);
+    // Literal slices refer to private queue buffers. Source slices stay disjoint and ordered
+    // across splices, even when a copy and its edited sibling stage on different workers.
+    private readonly record struct Piece(long Offset, long Length, byte[]? Literal, ChangeSet.FrozenInput? Input = null,
+        byte[]? LiteralLeaves = null);
     private sealed class FileRecipe(Item? source, List<Piece> pieces)
     {
         internal Item? Source => source;
         internal IReadOnlyList<Piece> Pieces => pieces;
         internal string? LiteralDigest { get; private init; }
-        internal static FileRecipe Create(Piece content, string? digest) =>
-            new(null, [content]) { LiteralDigest = digest };
+        internal static FileRecipe Create(Piece content, string? digest, Item? original) =>
+            new(original, [content]) { LiteralDigest = digest };
         internal static FileRecipe FromOwner(Item item) => new(item, [new(0, item.Entry.Length, null)]);
 
         internal FileRecipe Splice(long start, long remove, Piece insert, CancellationToken ct)
@@ -150,9 +151,15 @@ public sealed partial class SnapshotStore
         using var input = OpenOwner(item);
         long start = meter == null ? 0 : Stopwatch.GetTimestamp();
         long n = item.Entry.Length;
+        if (n >= PayloadHash.Block)
+        {
+            _ = AuthenticatedLeaves(item, input, ct, out long read);
+            meter?.Hashed(start, read);
+            return;
+        }
         string sha = OperatingSystem.IsWindows() && n < SmallHashLimit
             ? ReFS.HashSmallPayload(input.SafeFileHandle, (int)n, ct)
-            : ReFS.HashFile(input, ct, out n, HashBufferSize(item.Entry.Length));
+            : PayloadHash.Digest(input, ct, out n);
         meter?.Hashed(start, n);
         if (sha != item.Entry.Sha256 || n != item.Entry.Length)
             throw new InvalidDataException("Damaged copy source: " + item.Path);
@@ -185,8 +192,8 @@ public sealed partial class SnapshotStore
             return item with { Entry = item.Entry with { Sha256 = actualFast } };
         }
         using var output = new FileStream(dest, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1);
-        if (recipe.Source != null && item.Entry.Length >= 8L * 1024 * 1024)
-            return WriteLargeSplice(stage, output, item, recipe, writeStart, meter, ct);
+        if (item.Entry.Length >= PayloadHash.Block || recipe.Source?.Entry.Length >= PayloadHash.Block)
+            return WriteMerkleRecipe(stage, output, item, recipe, writeStart, meter, ct);
         string? literalDigest = recipe.LiteralDigest;
         if (literalDigest == null && recipe.Source == null && recipe.Pieces.Count == 1 &&
             recipe.Pieces[0] is { Literal: { } wholeLiteral } wholePiece)
@@ -296,14 +303,7 @@ public sealed partial class SnapshotStore
         }
         meter?.Hashed(start, bytes);
         if (actual != expected || bytes != item.Entry.Length) throw new InvalidDataException("Staged payload mismatch: " + item.Path);
-        var time = new DateTime(item.Entry.LastWriteUtcTicks, DateTimeKind.Utc);
-        var flags = (File.GetAttributes(output.SafeFileHandle) & ~FileAttributes.Normal) | FileAttributes.ReadOnly;
-        if (OperatingSystem.IsWindows()) Native.SetLastWriteTime(output.SafeFileHandle, time.ToFileTimeUtc(), flags);
-        else
-        {
-            File.SetLastWriteTimeUtc(output.SafeFileHandle, time);
-            File.SetAttributes(output.SafeFileHandle, flags);
-        }
+        SealRecipe(output, item);
         return item with { Entry = item.Entry with { Sha256 = actual } };
 
         void Consume(long count, bool keep, bool copy)
@@ -324,124 +324,8 @@ public sealed partial class SnapshotStore
         }
     }
 
-    // Large splices (>= 8 MiB): stage output via block clones + small writes first, then overlap all three
-    // independent SHA-256 passes (immutable source integrity, logical expected digest, exclusive output readback).
-    private Item WriteLargeSplice(string stage, FileStream output, Item item, FileRecipe recipe,
-        long writeStart, FileMeter? meter, CancellationToken ct)
+    private static void SealRecipe(FileStream output, Item item)
     {
-        var source = recipe.Source!;
-        using var original = OpenOwner(source);
-        if (original.Length != source.Entry.Length)
-            throw new InvalidDataException("Damaged splice source: " + source.Path);
-        uint cluster = OperatingSystem.IsWindows() || OperatingSystem.IsLinux()
-            ? ReFS.ClusterForTree(Root, stage, Options.CloneOptions.Mode) : 0;
-        if (cluster != 0 && item.Entry.Length >= cluster)
-        {
-            if (OperatingSystem.IsWindows() && source.Attributes.HasFlag(FileAttributes.SparseFile))
-                Native.TrySetSparse(output.SafeFileHandle);
-            output.SetLength(item.Entry.Length);
-        }
-        long cloned = 0, srcCursor = 0;
-        int fallbacks = 0;
-        int bufBytes = HashBufferSize(Math.Max(original.Length, item.Entry.Length));
-        var buffer = ArrayPool<byte>.Shared.Rent(bufBytes);
-        try
-        {
-            foreach (var piece in recipe.Pieces)
-            {
-                ct.ThrowIfCancellationRequested();
-                if (piece.Literal != null)
-                {
-                    var remaining = piece.Literal.AsSpan((int)piece.Offset, (int)piece.Length);
-                    while (!remaining.IsEmpty)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        int n = Math.Min(remaining.Length, 1 << 20);
-                        output.Write(remaining[..n]);
-                        remaining = remaining[n..];
-                    }
-                    continue;
-                }
-                if (piece.Input != null)
-                {
-                    for (long at = 0; at < piece.Length;)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        var chunk = buffer.AsSpan(0, (int)Math.Min(buffer.Length, piece.Length - at));
-                        piece.Input.Read(piece.Offset + at, chunk);
-                        output.Write(chunk);
-                        at += chunk.Length;
-                    }
-                    continue;
-                }
-                if (piece.Offset < srcCursor) throw new InvalidDataException("Out-of-order source ranges.");
-                if (piece.Offset > source.Entry.Length - piece.Length)
-                    throw new InvalidDataException("Damaged splice source: " + source.Path);
-                original.Position = piece.Offset;
-                long remainingBytes = piece.Length;
-                if (cluster != 0 && remainingBytes >= Math.Max((long)cluster, Options.CloneOptions.SmallFileBytes) &&
-                    original.Position % cluster == output.Position % cluster)
-                {
-                    long leading = (cluster - original.Position % cluster) % cluster;
-                    CopyBytes(original, output, buffer, leading, ct);
-                    remainingBytes -= leading;
-                    long aligned = remainingBytes - remainingBytes % cluster;
-                    if (aligned > 0)
-                    {
-                        output.Flush();
-                        if (!TryCloneSpliceRange(original.SafeFileHandle, output.SafeFileHandle,
-                                original.Position, output.Position, aligned, item.Entry.Length,
-                                allowIntegritySync: cloned == 0 && output.Position == 0,
-                                source.Path, item.Path, ref fallbacks, ct))
-                        {
-                            aligned = 0;
-                        }
-                        original.Position += aligned;
-                        output.Position += aligned;
-                        cloned += aligned;
-                        remainingBytes -= aligned;
-                    }
-                }
-                CopyBytes(original, output, buffer, remainingBytes, ct);
-                srcCursor = piece.Offset + piece.Length;
-            }
-        }
-        finally { ArrayPool<byte>.Shared.Return(buffer); }
-
-        if (output.Position != item.Entry.Length) throw new InvalidDataException("Invalid splice length.");
-        output.Flush(false);
-        meter?.Copied(writeStart, new(1, 0, 0, cloned, item.Entry.Length - cloned, fallbacks));
-
-        long verifyStart = meter == null ? 0 : Stopwatch.GetTimestamp();
-        string? expected = null, actual = null;
-        long origRead = 0, actualBytes = 0;
-        try
-        {
-            Parallel.Invoke(new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = 3 },
-                () =>
-                {
-                    original.Position = 0;
-                    string origSha = ReFS.HashFile(original, ct, out origRead, HashBufferSize(original.Length));
-                    if (origRead != source.Entry.Length || origSha != source.Entry.Sha256)
-                        throw new InvalidDataException("Damaged splice source: " + source.Path);
-                },
-                () => expected = ComputeRecipeDigest(source, recipe.Pieces, bufBytes, ct),
-                () =>
-                {
-                    output.Position = 0;
-                    actual = ReFS.HashFile(output, ct, out actualBytes, HashBufferSize(item.Entry.Length));
-                });
-        }
-        catch (AggregateException error)
-        {
-            var flat = error.Flatten();
-            if (flat.InnerExceptions.FirstOrDefault(e => e is OperationCanceledException) is { } cancelled)
-                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(cancelled);
-            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(flat.InnerExceptions[0]);
-        }
-        meter?.Hashed(verifyStart, origRead + actualBytes);
-        if (actual != expected || actualBytes != item.Entry.Length)
-            throw new InvalidDataException("Staged payload mismatch: " + item.Path);
         var time = new DateTime(item.Entry.LastWriteUtcTicks, DateTimeKind.Utc);
         var flags = (File.GetAttributes(output.SafeFileHandle) & ~FileAttributes.Normal) | FileAttributes.ReadOnly;
         if (OperatingSystem.IsWindows()) Native.SetLastWriteTime(output.SafeFileHandle, time.ToFileTimeUtc(), flags);
@@ -450,7 +334,6 @@ public sealed partial class SnapshotStore
             File.SetLastWriteTimeUtc(output.SafeFileHandle, time);
             File.SetAttributes(output.SafeFileHandle, flags);
         }
-        return item with { Entry = item.Entry with { Sha256 = actual } };
     }
 
     private bool TryCloneSpliceRange(Microsoft.Win32.SafeHandles.SafeFileHandle source,
@@ -499,96 +382,5 @@ public sealed partial class SnapshotStore
             throw ReFS.CloneFailure(errno, sourceName, destName, linux: true);
         }
         return false;
-    }
-
-    private static void CopyBytes(FileStream input, FileStream output, byte[] buffer, long count, CancellationToken ct)
-    {
-        while (count > 0)
-        {
-            ct.ThrowIfCancellationRequested();
-            var block = buffer.AsSpan(0, (int)Math.Min(buffer.Length, count));
-            input.ReadExactly(block);
-            output.Write(block);
-            count -= block.Length;
-        }
-    }
-
-    private string ComputeRecipeDigest(Item source, IReadOnlyList<Piece> pieces, int bufBytes, CancellationToken ct)
-    {
-        using var input = OpenOwner(source);
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        var current = ArrayPool<byte>.Shared.Rent(bufBytes);
-        var next = ArrayPool<byte>.Shared.Rent(bufBytes);
-        Task<int>? pending = null;
-        try
-        {
-            foreach (var piece in pieces)
-            {
-                ct.ThrowIfCancellationRequested();
-                if (piece.Literal != null)
-                {
-                    hash.AppendData(piece.Literal, (int)piece.Offset, (int)piece.Length);
-                    continue;
-                }
-                if (piece.Input != null)
-                {
-                    for (long at = 0; at < piece.Length;)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        int n = (int)Math.Min(bufBytes, piece.Length - at);
-                        piece.Input.Read(piece.Offset + at, current.AsSpan(0, n));
-                        hash.AppendData(current, 0, n);
-                        at += n;
-                    }
-                    continue;
-                }
-                input.Position = piece.Offset;
-                long remaining = piece.Length;
-                if (remaining >= 8L * 1024 * 1024 && bufBytes >= 512 * 1024)
-                {
-                    int first = (int)Math.Min(bufBytes, remaining);
-                    input.ReadExactly(current.AsSpan(0, first));
-                    remaining -= first;
-                    int n = first;
-                    while (n > 0)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        int nextLen = (int)Math.Min(bufBytes, remaining);
-                        if (nextLen > 0)
-                        {
-                            var target = next;
-                            pending = Task.Run(() => { input.ReadExactly(target.AsSpan(0, nextLen)); return nextLen; });
-                        }
-                        hash.AppendData(current, 0, n);
-                        if (pending != null)
-                        {
-                            n = pending.GetAwaiter().GetResult();
-                            pending = null;
-                            remaining -= n;
-                            (current, next) = (next, current);
-                        }
-                        else n = 0;
-                    }
-                }
-                else
-                {
-                    while (remaining > 0)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        int n = (int)Math.Min(bufBytes, remaining);
-                        input.ReadExactly(current.AsSpan(0, n));
-                        hash.AppendData(current, 0, n);
-                        remaining -= n;
-                    }
-                }
-            }
-            return Convert.ToHexString(hash.GetHashAndReset());
-        }
-        finally
-        {
-            if (pending != null) { try { pending.GetAwaiter().GetResult(); } catch { } }
-            ArrayPool<byte>.Shared.Return(current);
-            ArrayPool<byte>.Shared.Return(next);
-        }
     }
 }

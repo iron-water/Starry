@@ -4,7 +4,8 @@ using System.Text;
 using FuFuReFS;
 using FuFuReFS.Store;
 
-// Matches the public JSONL export, including the physical content locator.
+// Project the public JSONL export onto the namespace and physical content locator.
+// This rename prototype does not model the Store's logical identity history.
 record Row(TreeEntry Entry, GenerationId? Owner, FileAttributes Attributes, EntryPolicy Policy, string? OwnerPath);
 record Edge(Row Row, string? Child);
 record Root(RevisionInfo Revision, string Page);

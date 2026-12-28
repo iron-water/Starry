@@ -30,7 +30,7 @@ internal static class EngineChecks
         byte[] big = new byte[2 << 20];
         new Random(37).NextBytes(big);
         File.WriteAllBytes(Path.Combine(root, "base", "big"), big);
-        var options = new StoreOptions { UsePageIndex = true, ShareWholeFiles = true, PersistSmallFileHints = true };
+        var options = new StoreOptions { ShareWholeFiles = true, PersistSmallFileHints = true };
         var db = SnapshotStore.Open(Path.Combine(root, "store"), options);
         var initial = db.Initialize("main", Path.Combine(root, "base"));
         var identity = db.GetLogicalId(initial, "old/file");
@@ -83,11 +83,11 @@ internal static class EngineChecks
         Check(db.GetLogicalId(bulk, "alias") != db.GetLogicalId(bulk, "same") &&
             Directory.EnumerateFiles(Path.Combine(db.Root, "generations", bulk.Value, "files"), "*", SearchOption.AllDirectories).Count() == 1,
             "whole file catalog reuses existing large owner and folds identical writes without aliasing identity");
-        var index = db.BuildPageIndex(bulk);
+        var index = db.GetPageIndexReport(bulk);
         using var one = db.BeginChanges("main", bulk);
         one.Write("rows/f0345", "changed"u8);
         var current = one.Commit().Head;
-        var next = db.BuildPageIndex(current);
+        var next = db.GetPageIndexReport(current);
         Check(index.Pages >= 3 && next.Incremental && next.RewrittenPages == 1 && next.SharedPages == index.Pages - 1, "paged index rewrites only the touched leaf");
         db = SnapshotStore.Open(db.Root, options);
         var first = db.ReadDirectoryPage(current, "rows", count: 320);
@@ -97,11 +97,7 @@ internal static class EngineChecks
         void CheckCursor() => Check(db.ReadDirectoryPage(current, "rows", "rows/f0255", 256).Entries[0].RelativePath ==
             Path.Combine("rows", "f0256"), "a slash-delimited cursor advances exactly once");
         CheckCursor();
-        var pages = Path.Combine(db.Root, "locks", "pages-v1");
-        foreach (var page in Directory.EnumerateFiles(pages, "*.leaf")) File.WriteAllBytes(page, [1]);
-        Check(Read(db, current, "rows/f0345") == "changed" && db.ReadDirectoryPage(current, "rows").Entries.Count == 256,
-            "a damaged page falls back to the v2 manifest");
-        db.DropPageIndexes();
+        Check(!Directory.Exists(Path.Combine(db.Root, "locks", "pages-v1")), "no secondary page files");
         CheckCursor();
         string draftDir = Path.Combine(root, "compact");
         var draft = db.OpenCompactWorkspace("main", current, draftDir);

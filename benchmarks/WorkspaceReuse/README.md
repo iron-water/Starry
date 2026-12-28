@@ -60,7 +60,7 @@ dotnet run --project benchmarks/WorkspaceReuse -c Release -- --logical R:\ --arm
 - `verify_ms` 为独立核验耗时，包含重新打开 Store、从分支头分叉校验目录、全量清单扫描、逐文件比对、同 `dirty` 跨行摘要一致性检查及销毁校验目录。
 - `mods` 为 `dirty × cycles`，`publishes` 为 `cycles`。`verify_files` 写 `files`，`verified` 仅在核验通过后写 `True`。`refork_hits` 取自 `fixed` 注册池的 `Reforked` 快照，其他路线为 0。
 
-每轮发布后要求 `Published` 为真、`WorkspaceUpdateError` 为空、`Head` 较上轮变化且等于会话 `Head`，否则立即终止。每行收尾先确认 `work` 执行目录已不存在，再重新打开 Store 从分支头分叉出独立校验目录并做全扫。清单根哈希必须等于 `store.Manifest(head).RootHash`，文件数为 `files`，链接数为 0，目录数为 `ceil(files / 100)`，逻辑字节为 `files × bytes`。随后按 i 从 0 到 `files - 1` 的顺序逐文件核对存在、长度、相对路径和内容 SHA256，前 `dirty` 个文件期望标签为 `cycles`，其余期望标签为 0。每个文件内容 SHA256 的大写十六进制 ASCII 按该顺序串联后再取 SHA256，得到 `content_sha256`。同 `dirty` 的首行摘要会留存，后续任意轮次或路线的摘要不同立即失败。任何发布或核验失败都会终止整次运行，只有通过核验的行才会写出。
+每轮发布后要求 `Published` 为真、`WorkspaceUpdateError` 为空、`Head` 较上轮变化且等于会话 `Head`，否则立即终止。每行收尾先确认 `work` 执行目录已不存在，再重新打开 Store 从分支头分叉出独立校验目录并做全扫。清单根哈希必须等于 `store.Manifest(head).RootHash`（与 `--cycles` 一样，≥ 1 MiB 的文件从磁盘重算 Store v3 的固定块 Merkle 根后再比较），文件数为 `files`，链接数为 0，目录数为 `ceil(files / 100)`，逻辑字节为 `files × bytes`。随后按 i 从 0 到 `files - 1` 的顺序逐文件核对存在、长度、相对路径和内容 SHA256，前 `dirty` 个文件期望标签为 `cycles`，其余期望标签为 0。每个文件内容 SHA256 的大写十六进制 ASCII 按该顺序串联后再取 SHA256，得到 `content_sha256`。同 `dirty` 的首行摘要会留存，后续任意轮次或路线的摘要不同立即失败。任何发布或核验失败都会终止整次运行，只有通过核验的行才会写出。
 
 ### 可选独立 Linux LayerFS SDK 对照
 

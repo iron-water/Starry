@@ -1,6 +1,5 @@
-using System.IO.Compression;
+using System.Buffers.Binary;
 using System.Security.Cryptography;
-using System.Text.Json.Nodes;
 using FuFuReFS;
 using FuFuReFS.Store;
 
@@ -17,6 +16,7 @@ internal static class ReadIndexChecks
         var g0 = store.Initialize("main", P("source"));
         string Read(GenerationId id, string path = "a")
         {
+            _ = store.Manifest(id); // Exercise whole-index reuse independently of bounded point reads.
             using var reader = new StreamReader(store.OpenRead(id, path));
             return reader.ReadToEnd();
         }
@@ -38,7 +38,7 @@ internal static class ReadIndexChecks
         Parallel.For(0, 4, _ => Check(manifest.RootHash == reference.RootHash && manifest.Compare(reference).Count == 0,
             "deferred directory hashes match the eager manifest"));
         var limited = SnapshotStore.Open(store.Root, new() { CollectTimings = true, ReadIndexCacheEntries = 3 });
-        for (int i = 0; i < 2; i++) limited.OpenRead(g0, "a").Dispose();
+        for (int i = 0; i < 2; i++) _ = limited.Manifest(g0);
         Check(limited.TakeTimings().Single() is { Phase: StorePhase.LoadIndex, Calls: 2 }, "directories count toward limit");
         Reject<ArgumentOutOfRangeException>(() => SnapshotStore.Open(store.Root, new() { ReadIndexCacheEntries = -1 }));
         Reject<ArgumentOutOfRangeException>(() => SnapshotStore.Open(store.Root, new() { MaxCopyWorkers = -1 }));
@@ -108,7 +108,7 @@ internal static class ReadIndexChecks
         {
             // Populate the full-root slot. Replaying a descendant without a read-cache proof must still
             // verify the actual stored ancestor, even after a replacement with a self-consistent checksum.
-            if (id == parent) store.OpenRead(parent, "a").Dispose();
+            if (id == parent) _ = store.Manifest(parent);
             string file = Path.Combine(store.Root, "generations", id.Value, "manifest.bin");
             var original = File.ReadAllBytes(file);
             var stamp = File.GetLastWriteTimeUtc(file);
@@ -125,18 +125,13 @@ internal static class ReadIndexChecks
                 Reject<InvalidDataException>(() => store.Fork(id, store.Root + "-invalid"));
                 Reject<InvalidDataException>(() => store.VisitFiles(tip, (_, _) => throw new Exception("invalid visitor")));
                 if (id != parent) continue;
-                // A new but self-consistent digest must trigger full validation of inherited entries.
-                using var input = new MemoryStream(original, 38, original.Length - 38);
-                using var data = new BrotliStream(input, CompressionMode.Decompress);
-                var node = JsonNode.Parse(data)!;
-                var directory = node["Updates"]!.AsArray().Select(i => i!["Entry"]!)
-                    .Single(e => e["Kind"]!.GetValue<int>() == (int)EntryKind.Directory);
-                directory["RelativePath"] = Path.Combine("missing", "other");
-                using var payload = new MemoryStream();
-                using (var zip = new BrotliStream(payload, CompressionLevel.Fastest, true))
-                    System.Text.Json.JsonSerializer.Serialize(zip, node);
-                byte[] bytes = payload.ToArray();
-                File.WriteAllBytes(file, [.. original[..6], .. SHA256.HashData(bytes), .. bytes]);
+                // A different valid root digest must invalidate a descendant's storage proof.
+                var changed = original.ToArray();
+                int length = BinaryPrimitives.ReadInt32LittleEndian(changed.AsSpan(5));
+                var root = changed.AsSpan(changed.Length - length);
+                root[16] ^= 1; // Change only CreatedUtc, keeping all paths and page hashes valid.
+                SHA256.HashData(root, changed.AsSpan(9, 32));
+                File.WriteAllBytes(file, changed);
                 Reject<InvalidDataException>(() => store.Manifest(tip));
                 Reject<InvalidDataException>(() => store.OpenRead(tip, "a").Dispose());
             }

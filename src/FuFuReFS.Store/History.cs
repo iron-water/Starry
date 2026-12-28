@@ -1,47 +1,17 @@
-using System.IO.Compression;
-using System.Security.Cryptography;
-using System.Text.Json;
-
 namespace FuFuReFS.Store;
 
 public sealed partial class SnapshotStore
 {
-    // The open lock serializes initializers. The exclusive store lock drains readers before any upgrade.
-    // A crash leaves a recognizable marker and a mix of complete v1 and v2 manifests, never a partial one.
-    private void Upgrade(string marker, string format)
-    {
-        using var guard = Enter(exclusive: true);
-        var ids = Directory.EnumerateDirectories(Path.Combine(Root, "generations"))
-            .Select(Path.GetFileName).Where(s => Guid.TryParseExact(s, "N", out _))
-            // v1 backups can contain just the files area for an owner that predates a compacted head.
-            .Select(s => new GenerationId(s!)).Where(id => File.Exists(ManifestPath(id))).ToArray();
-        foreach (var id in ids) _ = ReadManifest(id, true, out _);
-        Write(marker, format + "/migrating");
-        foreach (var id in ids)
-        {
-            var r = ReadManifest(id, true, out bool legacy);
-            if (legacy) WriteManifest(ManifestPath(id), r);
-        }
-        Write(marker, format);
-    }
-
-    private static byte[] WriteManifest(string path, Revision revision)
+    private byte[] WriteManifest(string path, Revision revision, CancellationToken ct = default, long? entryCount = null)
     {
         byte[] digest;
         var temp = path + ".pending";
         if (File.Exists(temp)) ReFS.DeleteSingleEntry(temp, false);
         try
         {
-            using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+            using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                output.Write(Magic);
-                output.Position = 38;
-                using (var compressed = new BrotliStream(output, CompressionLevel.Fastest, leaveOpen: true))
-                    JsonSerializer.Serialize(compressed, revision);
-                output.Position = 38;
-                digest = SHA256.HashData(output);
-                output.Position = 6;
-                output.Write(digest);
+                digest = WritePages(output, revision, ct, entryCount);
                 output.Flush(true);
             }
             File.SetAttributes(temp, File.GetAttributes(temp) | FileAttributes.ReadOnly);

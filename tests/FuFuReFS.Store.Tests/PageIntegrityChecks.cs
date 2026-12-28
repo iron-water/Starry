@@ -1,15 +1,40 @@
+using System.Buffers.Binary;
 using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json.Nodes;
 using FuFuReFS.Store;
 
-// The page index is a disposable cache with its own checksums. These checks rewrite a real root and its
-// leaves with self-consistent digests but broken structure, so every case would serve wrong rows (or
-// crash) unless the reader falls back to the authoritative v2 replay.
 internal static class PageIntegrityChecks
 {
-    private const string Rows = "rows";
-    private const int RowCount = 300;
+    private const int FirstPage = 41;
+    private static string Manifest(SnapshotStore store, GenerationId id) =>
+        Path.Combine(store.Root, "generations", id.Value, "manifest.bin");
+    private static int RootOffset(byte[] file) => file.Length - BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(5));
+    private static void Seal(byte[] file) => SHA256.HashData(file.AsSpan(RootOffset(file)), file.AsSpan(9, 32));
+
+    private static void Replace(string path, byte[] bytes)
+    {
+        var attrs = File.GetAttributes(path);
+        File.SetAttributes(path, attrs & ~FileAttributes.ReadOnly);
+        try { File.WriteAllBytes(path, bytes); }
+        finally { File.SetAttributes(path, attrs); }
+    }
+
+    // Rewrite one real page, updating both digests. The reader must validate structure independently.
+    internal static void RewriteLeaf(SnapshotStore store, GenerationId id, Action<byte[]> mutate)
+    {
+        string path = Manifest(store, id);
+        byte[] file = File.ReadAllBytes(path);
+        var body = file.AsSpan(RootOffset(file));
+        int next = file.AsSpan(FirstPage + 5).IndexOf("FFPL\x03"u8);
+        int end = next < 0 ? file.AsSpan().IndexOf("FFPD\x03"u8) : FirstPage + 5 + next;
+        var leaf = file[FirstPage..end];
+        int digest = body.IndexOf(SHA256.HashData(leaf));
+        if (digest < 0) throw new InvalidOperationException("Fixture leaf digest not found.");
+        mutate(leaf);
+        leaf.CopyTo(file, FirstPage);
+        SHA256.HashData(leaf, body.Slice(digest, 32));
+        Seal(file);
+        Replace(path, file);
+    }
 
     private static void Check(bool ok, string label)
     {
@@ -17,289 +42,151 @@ internal static class PageIntegrityChecks
         Console.WriteLine("PASS " + label);
     }
 
+    private static void Reject<T>(Action action, string label) where T : Exception
+    {
+        try { action(); }
+        catch (T) { Console.WriteLine("PASS " + label); return; }
+        throw new InvalidOperationException("Accepted " + label);
+    }
+
     internal static void Run(string root)
     {
-        Directory.CreateDirectory(root);
-        string source = Path.Combine(root, "source");
-        Directory.CreateDirectory(Path.Combine(source, Rows));
-        Directory.CreateDirectory(Path.Combine(source, "zzz"));
+        string source = Directory.CreateDirectory(Path.Combine(root, "source")).FullName;
+        var store = SnapshotStore.Open(Path.Combine(root, "store"));
+        var empty = store.Initialize("empty", source);
+        Check(store.GetPageIndexReport(empty).Pages == 0 && store.ReadDirectoryPage(empty).Entries.Count == 0,
+            "empty root has no artificial leaf");
+        using (var add = store.BeginChanges("empty", empty))
+        {
+            add.Write("last", "payload"u8);
+            var single = add.Commit().Head;
+            Check(store.GetPageIndexReport(single).Pages == 1 && store.Manifest(single).FileCount == 1,
+                "insert into an empty manifest creates one page");
+            using var remove = store.BeginChanges("empty", single);
+            remove.Delete("last");
+            var gone = remove.Commit().Head;
+            Check(store.GetPageIndexReport(gone).Pages == 0 && store.Manifest(gone).RootHash == store.Manifest(empty).RootHash,
+                "deleting the only entry restores an empty root");
+        }
+
+        const int count = 300;
+        Directory.CreateDirectory(Path.Combine(source, "rows"));
         File.WriteAllText(Path.Combine(source, "aaa.txt"), "alpha");
-        for (int i = 0; i < RowCount; i++) File.WriteAllText(Path.Combine(source, Rows, $"f{i:D4}"), "v" + i);
-        File.WriteAllText(Path.Combine(source, "zzz", "tail"), "omega");
-        var store = SnapshotStore.Open(Path.Combine(root, "store"), new StoreOptions { UsePageIndex = true });
+        for (int i = 0; i < count; i++) File.WriteAllText(Path.Combine(source, "rows", $"f{i:D4}"), "v" + i);
         var built = store.Initialize("main", source);
-        string Read(GenerationId id, string path)
-        {
-            using var reader = new StreamReader(store.OpenRead(id, path));
-            return reader.ReadToEnd();
-        }
-        string[] Children() => Enumerable.Range(0, RowCount).Select(i => Path.Combine(Rows, $"f{i:D4}")).ToArray();
-        string[] Listed(GenerationId id) =>
-            store.ReadDirectoryPage(id, Rows, count: 65536).Entries.Select(e => e.RelativePath).ToArray();
+        var report = store.GetPageIndexReport(built);
+        Check(report is { Incremental: false, Pages: 2, SharedPages: 0, RewrittenPages: 2 } && report.Generation == built,
+            "the primary manifest holds two leaves");
+        var paths = Enumerable.Range(0, count).Select(i => Path.Combine("rows", $"f{i:D4}"));
+        Check(store.ReadDirectoryPage(built, "rows", count: 65536).Entries.Select(e => e.RelativePath).SequenceEqual(paths),
+            "the full listing crosses a fence exactly once");
+        string file = Manifest(store, built);
+        byte[] original = File.ReadAllBytes(file);
+        int offset = RootOffset(original);
+        int second = FirstPage + 5 + original.AsSpan(FirstPage + 5).IndexOf("FFPL\x03"u8);
+        int dirs = original.AsSpan().IndexOf("FFPD\x03"u8);
+        int fence = offset + original.AsSpan(offset).IndexOf(SHA256.HashData(original.AsSpan(FirstPage, second - FirstPage)));
+        Check(original.AsSpan().StartsWith("FFPG\x03"u8) && second > FirstPage && dirs > second && offset > dirs && fence >= offset,
+            "the root names the exact FFPL bytes before the FFPD block");
 
-        Check(Listed(built).SequenceEqual(Children()) && Read(built, "zzz/tail") == "omega",
-            "reads without an index use the v2 manifest");
-        var report = store.BuildPageIndex(built);
-        Check(!report.Incremental && report.Pages == 2 && report.SharedPages == 0 && report.RewrittenPages == 2 &&
-            report.Generation == built, "the fixture index has two full leaves");
-        Check(Listed(built).SequenceEqual(Children()) && Read(built, Path.Combine(Rows, "f0008")) == "v8" &&
-            Read(built, "zzz/tail") == "omega", "a fresh index serves the verified generation");
+        void RejectBytes(byte[] bytes, string label)
+        {
+            Replace(file, bytes);
+            try { Reject<InvalidDataException>(() => SnapshotStore.Open(store.Root).Manifest(built), label); }
+            finally { Replace(file, original); }
+        }
+        void RejectRoot(Action<byte[]> edit, string label)
+        {
+            var bytes = original.ToArray();
+            edit(bytes);
+            Seal(bytes);
+            RejectBytes(bytes, label);
+        }
+        void RejectLeaf(Action<byte[]> edit, string label)
+        {
+            RewriteLeaf(store, built, edit);
+            try { Reject<InvalidDataException>(() => store.OpenRead(built, "aaa.txt").Dispose(), label); }
+            finally { Replace(file, original); }
+        }
+        var cached = SnapshotStore.Open(store.Root, new() { CachedLeafPages = 1 });
+        Check(cached.Stat(built, "aaa.txt")?.Length == 5 && cached.Stat(built, "aaa.txt")?.Length == 5,
+            "resident leaf lookup uses the same generation");
+        var corrupted = original.ToArray();
+        corrupted[FirstPage + 8] ^= 1;
+        Replace(file, corrupted);
+        try { Reject<InvalidDataException>(() => cached.Stat(built, "aaa.txt"), "cached leaf must authenticate on every lookup"); }
+        finally { Replace(file, original); }
+        Check(cached.Stat(built, Path.Combine("rows", "f0299")) != null && cached.Stat(built, "aaa.txt") != null,
+            "resident leaf evicts and reloads under a one-page limit");
+        RejectBytes([], "empty manifest");
+        RejectBytes(original[..20], "truncated header");
+        RejectBytes(original[..^1], "cut root");
+        RejectBytes([.. original, 0], "trailing data");
+        RejectBytes([.. "FFGEN\x01"u8, .. original[6..]], "v1 generation in v3 store");
+        RejectBytes([.. "FFGEN\x02"u8, .. original[6..]], "v2 generation in v3 store");
+        var oversized = original.ToArray();
+        BinaryPrimitives.WriteInt32LittleEndian(oversized.AsSpan(5), int.MaxValue);
+        RejectBytes(oversized, "oversized root before allocation");
+        RejectRoot(data => data[offset] ^= 1, "foreign generation ID");
+        RejectRoot(data => data.AsSpan(offset + 16, 8).Fill(255), "invalid generation timestamp");
+        RejectRoot(data => data[fence + 36] ^= 1, "leaf owner outside the storage chain");
+        RejectRoot(data => data[fence + 52] ^= 1, "non-contiguous leaf offsets");
+        RejectRoot(data => data.AsSpan(fence + 60, 4).Fill(255), "negative leaf length");
+        RejectRoot(data => data.AsSpan(fence + 32, 4).Clear(), "empty leaf fence");
+        RejectRoot(data => data[fence - 1] ^= 1, "leaf fence disagrees with final row");
+        RejectRoot(data => data[fence] ^= 1, "incorrect page digest under a valid root digest");
+        RejectLeaf(leaf => leaf[4] ^= 1, "foreign leaf version");
+        RejectLeaf(leaf => leaf.AsSpan(5, 4).Fill(255), "invalid row count");
+        RejectLeaf(leaf => leaf[9] = 1, "invalid prefix on first path");
+        RejectLeaf(leaf => leaf[11] = 255, "invalid UTF-8 path");
+        RejectLeaf(leaf => leaf[11] = 0, "invalid stored path");
+        // The first path is aaa.txt. It starts at 11 immediately after the two one-byte prefix lengths.
+        RejectLeaf(leaf => leaf[18] |= 7, "invalid entry kind");
+        RejectLeaf(leaf => leaf[19] = 255, "invalid tracking policy");
+        RejectLeaf(leaf => leaf.AsSpan(24, 8).Fill(255), "negative file length");
+        RejectLeaf(leaf => leaf.AsSpan(32, 8).Fill(255), "negative timestamp");
+        var badDirs = original.ToArray();
+        badDirs[dirs + 5] ^= 1;
+        RejectBytes(badDirs, "damaged directory hashes");
 
-        string pageArea = Path.Combine(store.Root, "locks", "pages-v1");
-        string RootPath(GenerationId id) => Path.Combine(pageArea, id.Value + ".root");
-        string LeafPath(string digest) => Path.Combine(pageArea, digest + ".leaf");
-        byte[] rootBytes = File.ReadAllBytes(RootPath(built));
-        var pristine = Directory.EnumerateFiles(pageArea).ToDictionary(f => Path.GetFileName(f)!, File.ReadAllBytes);
-        void Restore()
+        var late = original.ToArray();
+        late[second] ^= 1;
+        Replace(file, late);
+        try
         {
-            foreach (string file in Directory.EnumerateFiles(pageArea).ToArray()) File.Delete(file);
-            foreach (var (name, bytes) in pristine) File.WriteAllBytes(Path.Combine(pageArea, name), bytes);
+            using var reader = new StreamReader(store.OpenRead(built, "rows/f0008"));
+            var limited = store.ReadDirectoryPage(built, "rows", count: 100);
+            Check(reader.ReadToEnd() == "v8" && limited.Entries.Count == 100 && limited.NextAfter == Path.Combine("rows", "f0099"),
+                "point lookup and a bounded listing do not touch a later damaged page");
+            Reject<InvalidDataException>(() => store.OpenRead(built, "rows/f0299").Dispose(), "access to the damaged page");
+            Reject<InvalidDataException>(() => store.Manifest(built), "whole-tree access with a damaged page");
+            using var edit = store.BeginChanges("main", built);
+            edit.Write("rows/f0299", "changed"u8);
+            Reject<InvalidDataException>(() => edit.Commit(), "write against a damaged page");
+            Check(store.Head("main") == built, "failed page update leaves the old branch intact");
         }
-        byte[] Pack(byte[] body) => [.. SHA256.HashData(body), .. body];
-        JsonNode ParseRoot(byte[] file) => JsonNode.Parse(file.AsSpan(32)) ?? throw new InvalidOperationException("Root has no body.");
-        JsonObject Fence(JsonNode document, int index) => document["Pages"]![index]!.AsObject();
-        string LeafDigest(JsonNode document, int index) => Fence(document, index)["Digest"]!.GetValue<string>();
-        JsonArray LeafRows(string digest) => JsonNode.Parse(File.ReadAllBytes(LeafPath(digest)))!.AsArray();
-        string WriteLeaf(JsonArray rows)
-        {
-            byte[] payload = Encoding.UTF8.GetBytes(rows.ToJsonString());
-            string digest = Convert.ToHexString(SHA256.HashData(payload));
-            File.WriteAllBytes(LeafPath(digest), payload);
-            return digest;
-        }
-        JsonObject Row(JsonArray rows, string path) =>
-            rows.Single(r => r!["Entry"]!["RelativePath"]!.GetValue<string>() == path)!.AsObject();
-        void WriteRoot(JsonNode document) => File.WriteAllBytes(RootPath(built), Pack(Encoding.UTF8.GetBytes(document.ToJsonString())));
-        void ExpectV2(string label)
-        {
-            Check(Listed(built).SequenceEqual(Children()), label + ": the directory page falls back to v2");
-            Check(Read(built, Path.Combine(Rows, "f0008")) == "v8" && Read(built, "zzz/tail") == "omega",
-                label + ": point reads fall back to v2");
-        }
-        void Corrupt(string label, Action<JsonNode> damage)
-        {
-            var document = ParseRoot(rootBytes);
-            damage(document);
-            WriteRoot(document);
-            ExpectV2(label);
-            Restore();
-        }
-
-        // Positive controls: a structurally valid root and leaf are served by the index, so the fallback
-        // checks below cannot pass vacuously.
-        {
-            var document = ParseRoot(rootBytes);
-            var rows = LeafRows(LeafDigest(document, 1));
-            Row(rows, Path.Combine("zzz", "tail"))["Entry"]!["Length"] = 4096;
-            Fence(document, 1)["Digest"] = WriteLeaf(rows);
-            WriteRoot(document);
-            var tail = store.ReadDirectoryPage(built, "zzz").Entries.Single();
-            Check(tail.RelativePath == Path.Combine("zzz", "tail") && tail.Length == 4096, "a valid leaf serves the directory page");
-            Restore();
-        }
-        {
-            var document = ParseRoot(rootBytes);
-            var rows = LeafRows(LeafDigest(document, 1));
-            Row(rows, Path.Combine("zzz", "tail"))["OwnerPath"] = Path.Combine(Rows, "f0000");
-            Fence(document, 1)["Digest"] = WriteLeaf(rows);
-            WriteRoot(document);
-            Check(Read(built, "zzz/tail") == "v0", "a valid leaf serves point reads");
-            Restore();
-        }
-
-        foreach (var (name, value) in new (string, JsonNode)[] { ("Sha256", "broken"), ("Kind", 999),
-            ("Length", -1), ("LastWriteUtcTicks", long.MaxValue) })
-        {
-            Corrupt("invalid entry " + name, document =>
-            {
-                var rows = LeafRows(LeafDigest(document, 0));
-                var row = Row(rows, Path.Combine(Rows, "f0008"));
-                row["Entry"]![name] = value;
-                row["OwnerPath"] = Path.Combine(Rows, "f0000");
-                Fence(document, 0)["Digest"] = WriteLeaf(rows);
-            });
-        }
-        Corrupt("a null leaf row", document =>
-        {
-            var rows = LeafRows(LeafDigest(document, 0));
-            rows[11] = null;
-            Fence(document, 0)["Digest"] = WriteLeaf(rows);
-        });
-        Corrupt("a leaf row without an entry", document =>
-        {
-            var rows = LeafRows(LeafDigest(document, 0));
-            rows[11]!["Entry"] = null;
-            Fence(document, 0)["Digest"] = WriteLeaf(rows);
-        });
-        Corrupt("a null trailing leaf row", document =>
-        {
-            var rows = LeafRows(LeafDigest(document, 1));
-            rows[^1] = null;
-            Fence(document, 1)["Digest"] = WriteLeaf(rows);
-        });
-        Corrupt("shuffled leaf rows", document =>
-        {
-            var rows = LeafRows(LeafDigest(document, 0));
-            var earlier = rows[10]!.DeepClone();
-            var later = rows[11]!.DeepClone();
-            rows[10] = later;
-            rows[11] = earlier;
-            Fence(document, 0)["Digest"] = WriteLeaf(rows);
-        });
-        Corrupt("duplicated leaf rows", document =>
-        {
-            var rows = LeafRows(LeafDigest(document, 0));
-            rows[11] = rows[10]!.DeepClone();
-            Fence(document, 0)["Digest"] = WriteLeaf(rows);
-        });
-        Corrupt("rows overlapping the previous fence", document =>
-        {
-            var rows = new JsonArray(LeafRows(LeafDigest(document, 0))[^1]!.DeepClone());
-            foreach (var row in LeafRows(LeafDigest(document, 1))) rows.Add(row!.DeepClone());
-            var fence = Fence(document, 1);
-            fence["Digest"] = WriteLeaf(rows);
-            fence["Count"] = rows.Count;
-        });
-        Corrupt("a truncated leaf whose fence was rewritten", document =>
-        {
-            var rows = LeafRows(LeafDigest(document, 1));
-            var cut = new JsonArray(rows.Take(10).Select(r => r!.DeepClone()).ToArray());
-            var fence = Fence(document, 1);
-            fence["Digest"] = WriteLeaf(cut);
-            fence["Last"] = cut[^1]!["Entry"]!["RelativePath"]!.GetValue<string>();
-        });
-        Corrupt("a truncated leaf", document =>
-        {
-            var rows = LeafRows(LeafDigest(document, 1));
-            var cut = new JsonArray(rows.Take(10).Select(r => r!.DeepClone()).ToArray());
-            Fence(document, 1)["Digest"] = WriteLeaf(cut);
-        });
-        Corrupt("a non-hex fence digest", document => Fence(document, 1)["Digest"] = new string('Z', 64));
-        Corrupt("a short fence digest", document => Fence(document, 1)["Digest"] = "ABCDEF");
-        Corrupt("a lowered fence digest", document => Fence(document, 1)["Digest"] = LeafDigest(document, 1).ToLowerInvariant());
-        Corrupt("a fence digest without a leaf", document =>
-            Fence(document, 1)["Digest"] = Convert.ToHexString(SHA256.HashData("absent"u8.ToArray())));
-        Corrupt("a fence count above the leaf bound", document => Fence(document, 1)["Count"] = 257);
-        Corrupt("a non-canonical fence key", document => Fence(document, 1)["Last"] = Rows + "//f0299");
-        Corrupt("reordered fences", document =>
-        {
-            var fences = document["Pages"]!.AsArray();
-            var front = fences[0]!.DeepClone();
-            fences[0] = fences[1]!.DeepClone();
-            fences[1] = front;
-        });
-        Corrupt("duplicated fences", document =>
-        {
-            var fences = document["Pages"]!.AsArray();
-            fences[1] = fences[0]!.DeepClone();
-            document["Count"] = 512;
-        });
-        Corrupt("a root with a dropped trailing fence", document => document["Pages"]!.AsArray().RemoveAt(1));
-        Corrupt("a root without proof", document => document["Proof"] = null);
-        Corrupt("a root proving another generation", document => document["Proof"]![0]!["Id"]!["Value"] = Guid.NewGuid().ToString("N"));
-        Corrupt("a root with a foreign manifest digest", document => document["Proof"]![0]!["Digest"] = Convert.ToBase64String(new byte[32]));
-        Corrupt("a root with a short proof digest", document => document["Proof"]![0]!["Digest"] = Convert.ToBase64String(new byte[16]));
-        Corrupt("a root with an invalid proof identifier", document => document["Proof"]![0]!["Id"]!["Value"] = "not-a-generation");
-        Corrupt("a root without pages", document => document["Pages"] = null);
-        Corrupt("a root without the current format", document => { document.AsObject().Remove("Format"); document.AsObject().Remove("Count"); });
-
-        // Raw damage: a broken checksum, a cut file, an empty file and a foreign document all fall back.
-        File.WriteAllBytes(RootPath(built), [.. rootBytes[..^1], (byte)(rootBytes[^1] ^ 1)]);
-        ExpectV2("a root with one flipped byte");
-        File.WriteAllBytes(RootPath(built), rootBytes[..16]);
-        ExpectV2("a root cut inside its digest prefix");
-        File.WriteAllBytes(RootPath(built), rootBytes[..(rootBytes.Length / 2)]);
-        ExpectV2("a root cut inside its body");
-        File.WriteAllBytes(RootPath(built), []);
-        ExpectV2("an empty root file");
-        Restore();
-        File.WriteAllBytes(RootPath(built), Pack("{}"u8.ToArray()));
-        ExpectV2("a root that is not a page document");
-        File.WriteAllBytes(RootPath(built), Pack("null"u8.ToArray()));
-        ExpectV2("a null root document");
-        Restore();
-        string leaf = LeafPath(LeafDigest(ParseRoot(rootBytes), 0));
-        File.WriteAllBytes(leaf, File.ReadAllBytes(leaf)[..100]);
-        ExpectV2("a leaf cut inside its payload");
-        File.WriteAllBytes(leaf, []);
-        ExpectV2("an empty leaf file");
-        File.Delete(leaf);
-        ExpectV2("a missing leaf file");
-        Restore();
-
-        // Lazy leaf access: a page and a point read answered by the intact first leaf never read the
-        // damaged second leaf. The written row values prove the index, not the v2 replay, answered them.
-        {
-            var document = ParseRoot(rootBytes);
-            var rows = LeafRows(LeafDigest(document, 0));
-            Row(rows, Path.Combine(Rows, "f0000"))["Entry"]!["Length"] = 777;
-            Row(rows, Path.Combine(Rows, "f0008"))["OwnerPath"] = Path.Combine(Rows, "f0000");
-            Fence(document, 0)["Digest"] = WriteLeaf(rows);
-            WriteRoot(document);
-            File.Delete(LeafPath(LeafDigest(document, 1)));
-            var limited = store.ReadDirectoryPage(built, Rows, count: 100);
-            Check(limited.Entries.Count == 100 && limited.NextAfter == Path.Combine(Rows, "f0099") && limited.Entries[0].Length == 777,
-                "a page from an intact leaf never reads a damaged later leaf");
-            Check(Read(built, Path.Combine(Rows, "f0008")) == "v0",
-                "point reads inside an intact leaf never read a damaged later leaf");
-            Restore();
-        }
+        finally { Replace(file, original); }
 
         using var canceled = new CancellationTokenSource();
         canceled.Cancel();
-        bool stopped = false;
-        try { store.BuildPageIndex(built, canceled.Token); }
-        catch (OperationCanceledException) { stopped = true; }
-        Check(stopped, "cancellation interrupts a page build");
-        stopped = false;
-        try { store.ReadDirectoryPage(built, Rows, ct: canceled.Token); }
-        catch (OperationCanceledException) { stopped = true; }
-        Check(stopped, "cancellation interrupts a page read");
-
-        // A damaged parent index must rebuild the whole index from the v2 replay instead of failing.
+        Reject<OperationCanceledException>(() => store.GetPageIndexReport(built, canceled.Token), "canceled page inspection");
+        Reject<OperationCanceledException>(() => store.ReadDirectoryPage(built, "rows", ct: canceled.Token), "canceled listing");
+        using var change = store.BeginChanges("main", built);
+        change.Write("rows/f0005", "changed"u8);
+        var next = change.Commit().Head;
+        Check(store.GetPageIndexReport(next) is { Incremental: true, SharedPages: 1, RewrittenPages: 1 } &&
+            new FileInfo(Manifest(store, next)).Length < original.Length, "one dirty page is stored once");
+        _ = store.Manifest(next);
+        Replace(file, late);
+        try
         {
-            var document = ParseRoot(rootBytes);
-            var rows = LeafRows(LeafDigest(document, 0));
-            rows[11] = null;
-            Fence(document, 0)["Digest"] = WriteLeaf(rows);
-            WriteRoot(document);
-            GenerationId next;
-            using (var change = store.BeginChanges("main", built))
-            {
-                change.Write(Path.Combine(Rows, "f0005"), "changed"u8);
-                next = change.Commit().Head;
-            }
-            var rebuilt = store.BuildPageIndex(next);
-            Check(!rebuilt.Incremental && rebuilt.SharedPages == 0 && rebuilt.RewrittenPages == rebuilt.Pages && rebuilt.Pages == 2 &&
-                rebuilt.Generation == next, "a damaged parent leaf rebuilds the whole index");
-            Check(Listed(next).SequenceEqual(Children()) && Read(next, Path.Combine(Rows, "f0005")) == "changed" &&
-                Read(next, "zzz/tail") == "omega", "the rebuilt index serves the current generation");
-
-            GenerationId later;
-            using (var change = store.BeginChanges("main", next))
-            {
-                change.Write(Path.Combine(Rows, "f0006"), "again"u8);
-                later = change.Commit().Head;
-            }
-            var updated = store.BuildPageIndex(later);
-            Check(updated.Incremental && updated.RewrittenPages == 1 && updated.SharedPages == updated.Pages - 1,
-                "a rebuilt index resumes incremental leaf replacement");
-            Check(Listed(later).SequenceEqual(Children()) && Read(later, Path.Combine(Rows, "f0006")) == "again" &&
-                Read(later, Path.Combine(Rows, "f0005")) == "changed", "the incrementally replaced leaf serves the changed row");
-
-            File.WriteAllBytes(RootPath(later), Pack("garbage"u8.ToArray()));
-            GenerationId third;
-            using (var change = store.BeginChanges("main", later))
-            {
-                change.Write(Path.Combine(Rows, "f0007"), "final"u8);
-                third = change.Commit().Head;
-            }
-            var fallback = store.BuildPageIndex(third);
-            Check(!fallback.Incremental && fallback.SharedPages == 0 && fallback.RewrittenPages == fallback.Pages,
-                "a damaged parent root rebuilds the whole index");
-            Check(Listed(third).SequenceEqual(Children()) && Read(third, Path.Combine(Rows, "f0007")) == "final" &&
-                Read(third, Path.Combine(Rows, "f0005")) == "changed", "the index rebuilt from a damaged root serves the generation");
+            Reject<InvalidDataException>(() => store.Manifest(next), "warm cache revalidates inherited pages");
+            Reject<InvalidDataException>(() => store.OpenRead(next, "rows/f0299").Dispose(), "inherited leaf damage");
         }
-        Console.WriteLine("PASS Page integrity: corrupted roots, leaves and fences fall back to the v2 manifest");
+        finally { Replace(file, original); }
+        var beforeCut = store.Manifest(next).RootHash;
+        store.CollectGarbage(new() { CurrentOnly = true });
+        Check(!File.Exists(file) && store.GetPageIndexReport(next) is { Incremental: false, SharedPages: 0 } &&
+            SnapshotStore.Open(store.Root).Manifest(next).RootHash == beforeCut, "history cut materializes all inherited pages before retirement");
     }
 }

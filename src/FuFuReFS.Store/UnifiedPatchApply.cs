@@ -184,7 +184,8 @@ public sealed partial class SnapshotStore
                 Existed = existing != null,
                 OldLength = existing?.Entry.Length ?? 0,
                 NewLength = newLength,
-                OldSha256 = existing?.Entry.Sha256,
+                OldSha256 = oldBytes == null ? null : oldBytes.Length < PayloadHash.Block
+                    ? existing!.Entry.Sha256 : Convert.ToHexString(SHA256.HashData(oldBytes)),
                 NewSha256 = newBytes == null ? null : Convert.ToHexString(SHA256.HashData(newBytes)),
                 Hunks = file.Hunks.Count,
                 LinesAdded = linesAdded,

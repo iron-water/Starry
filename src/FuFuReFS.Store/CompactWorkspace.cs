@@ -17,7 +17,7 @@ public sealed record CompactHead(string Revision, IReadOnlyList<CompactEntry> Ch
 
 public sealed partial class SnapshotStore
 {
-    /// <summary>Open a durable, private compact editing area outside the v2 store. The caller retains the
+    /// <summary>Open a durable, private compact editing area outside the v3 store. The caller retains the
     /// base generation (normally the branch head). No published owner is ever replaced by a pointer file.</summary>
     public CompactWorkspace OpenCompactWorkspace(string branch, GenerationId basis, string directory, CancellationToken ct = default)
     {
@@ -353,7 +353,7 @@ public sealed class CompactWorkspace
         return Save(draft.Values, ops, ct);
     }
 
-    /// <summary>Only the first splice imports a v2 owner. Further edits reuse unaffected chunks.</summary>
+    /// <summary>Only the first splice imports a v3 owner. Further edits reuse unaffected chunks.</summary>
     public CompactHead ReplaceRange(string expected, string path, long offset, long remove, Stream content, CancellationToken ct = default)
     {
         using var gate = Lock(ct);
@@ -381,8 +381,10 @@ public sealed class CompactWorkspace
         {
             string basisPath = before!.BasisPath ?? throw new FileNotFoundException(path);
             using var source = store.OpenRead(Basis, basisPath);
-            var initial = extents.Put(id, source, ct);
-            if (initial.Length != before.BasisEntry!.Length || initial.Sha256 != before.BasisEntry.Sha256)
+            // The extent receipt stays flat. Authenticate the same bytes against the Store root.
+            using var blocks = length >= PayloadHash.Block ? new PayloadDigestStream(length, ct, source) : null;
+            var initial = extents.Put(id, (Stream?)blocks ?? source, ct);
+            if (initial.Length != before.BasisEntry!.Length || (blocks?.Finish() ?? initial.Sha256) != before.BasisEntry.Sha256)
                 throw new InvalidDataException("Damaged base file.");
         }
         var file = extents.ReplaceRange(id, offset, remove, content, ct);
@@ -588,7 +590,7 @@ public sealed class CompactWorkspace
         else CopyExtent(item, destination, ct);
     }
 
-    /// <summary>Publish reviewed contents and structural operations to standard v2 with full staging and readback.
+    /// <summary>Publish reviewed contents and structural operations to standard v3 with full staging and readback.
     /// The draft remains intact even on success; repeat publication cannot advance an already moved branch.</summary>
     public PublishResult Publish(string expected, CancellationToken ct = default)
     {
@@ -633,7 +635,7 @@ public sealed class CompactWorkspace
         return changes.Commit(ct);
     }
 
-    /// <summary>Remove only objects unreachable from this private overlay. No v2 payloads are touched.
+    /// <summary>Remove only objects unreachable from this private overlay. No v3 payloads are touched.
     /// Collection holds both workspace gates, so it excludes every writer and every reader: a reader can never
     /// lose the pack or extent it just resolved, and a write can never publish over a half-collected area.</summary>
     public (SmallPackCollection Packs, ExtentCollection Extents) Collect(CancellationToken ct = default)
@@ -684,9 +686,10 @@ public sealed partial class ChangeSet
             copy(spool);
             spool.Flush(true);
             spool.Position = 0;
-            if (ReFS.HashFile(spool, ct, out long length) != entry.Sha256 || length != entry.Length)
-                throw new InvalidDataException("Corrupt staged extent.");
-            Add(new(Kind.Write, entry.Path, Input: new(spool, length, entry.Sha256)));
+            if (spool.Length != entry.Length) throw new InvalidDataException("Corrupt staged extent length.");
+            var hashes = PayloadDigestStream.HashFile(spool, entry.Length, ct);
+            if (hashes.Sha256 != entry.Sha256) throw new InvalidDataException("Corrupt staged extent.");
+            Add(new(Kind.Write, entry.Path, Input: new(spool, entry.Length, hashes.Digest, hashes.Leaves)));
         }
         catch { spool.Dispose(); throw; }
     }

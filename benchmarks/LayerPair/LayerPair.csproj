@@ -9,6 +9,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../StoreStress.cs" />
+    <Compile Include="../StoreVerification.cs" />
     <ProjectReference Include="../../src/FuFuReFS.Store/FuFuReFS.Store.csproj" />
   </ItemGroup>
 </Project>

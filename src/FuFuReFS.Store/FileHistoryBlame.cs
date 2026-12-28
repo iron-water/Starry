@@ -77,8 +77,7 @@ public sealed record FileBlameOptions
     /// taken from a merged side are attributed to the merge generation itself.</summary>
     public bool FollowMergedParents { get; init; } = true;
     /// <summary>Follow a file across explicit renames using its persistent LogicalId. Never guesses renames
-    /// from matching content hashes; stops honestly at a <see cref="BlameOrigin.HistoryBoundary"/> when a
-    /// legacy path-derived entry (without persistent LogicalId) or ambiguous identity prevents proof.
+    /// from matching content hashes. Ambiguous identity yields a <see cref="BlameOrigin.HistoryBoundary"/>.
     /// Default false.</summary>
     public bool FollowRenames { get; init; }
 }
@@ -511,7 +510,7 @@ public sealed partial class SnapshotStore
     {
         var revisions = new Dictionary<GenerationId, Revision>();
         var missing = new HashSet<GenerationId>();
-        var snapshots = new Dictionary<GenerationId, (Dictionary<string, Item> ByPath, Dictionary<Guid, List<Item>> ByLogicalId, bool HasLegacy)>();
+        var snapshots = new Dictionary<GenerationId, (Dictionary<string, Item> ByPath, Dictionary<Guid, List<Item>> ByLogicalId)>();
 
         bool TryLoadRevision(GenerationId id, out Revision revision)
         {
@@ -527,28 +526,20 @@ public sealed partial class SnapshotStore
             catch (DirectoryNotFoundException) { missing.Add(id); revision = null!; return false; }
         }
 
-        (Dictionary<string, Item> ByPath, Dictionary<Guid, List<Item>> ByLogicalId, bool HasLegacy) LoadIndexed(GenerationId id)
+        (Dictionary<string, Item> ByPath, Dictionary<Guid, List<Item>> ByLogicalId) LoadIndexed(GenerationId id)
         {
             if (snapshots.TryGetValue(id, out var cached)) return cached;
             var snap = ReadSnapshot(id, ct);
             var byPath = new Dictionary<string, Item>(snap.Items.Count, ReFS.PathComparer);
             var byId = new Dictionary<Guid, List<Item>>(snap.Items.Count);
-            bool hasLegacy = false;
             foreach (var item in snap.Items.Values)
             {
                 ct.ThrowIfCancellationRequested();
                 byPath[item.Path] = item;
-                if (item.LogicalId == Guid.Empty)
-                {
-                    if (item.Entry.Kind == EntryKind.File) hasLegacy = true;
-                }
-                else
-                {
-                    if (!byId.TryGetValue(item.LogicalId, out var list)) byId[item.LogicalId] = list = [];
-                    list.Add(item);
-                }
+                if (!byId.TryGetValue(item.LogicalId, out var list)) byId[item.LogicalId] = list = [];
+                list.Add(item);
             }
-            cached = (byPath, byId, hasLegacy);
+            cached = (byPath, byId);
             snapshots[id] = cached;
             return cached;
         }
@@ -701,52 +692,25 @@ public sealed partial class SnapshotStore
                     continue;
                 }
                 var samePath = ResolveItemAtPath(parentGen, currentPath);
-                Item? matched = null;
-                if (currentItem.LogicalId != Guid.Empty)
-                {
-                    if (samePath is { Entry.Kind: EntryKind.File } && samePath.LogicalId == currentItem.LogicalId)
-                    {
-                        matched = samePath;
-                    }
-                    else
-                    {
-                        // Look up the persistent LogicalId across the parent generation; never infer by content hash.
-                        var parentSnap = LoadIndexed(parentGen);
-                        if (parentSnap.ByLogicalId.TryGetValue(currentItem.LogicalId, out var candidates))
-                        {
-                            if (candidates.Count > 1)
-                            {
-                                kinds[p] = ParentKind.IdentityBoundary;
-                                continue;
-                            }
-                            if (candidates[0].Entry.Kind == EntryKind.File) matched = candidates[0];
-                            else { kinds[p] = ParentKind.Absent; continue; }
-                        }
-                        else if (parentSnap.HasLegacy)
-                        {
-                            // Parent contains pre-identity legacy v2 files (LogicalId absent / path-derived):
-                            // rename continuity cannot be proven across the legacy boundary.
-                            kinds[p] = ParentKind.IdentityBoundary;
-                            continue;
-                        }
-                        else
-                        {
-                            kinds[p] = ParentKind.Absent;
-                            continue;
-                        }
-                    }
-                }
+                Item matched;
+                if (samePath is { Entry.Kind: EntryKind.File } && samePath.LogicalId == currentItem.LogicalId)
+                    matched = samePath;
                 else
                 {
-                    // Legacy path-derived entry (no persistent LogicalId): same-path match is allowed,
-                    // but absence cannot distinguish creation from an unrecorded legacy rename.
-                    if (samePath is { Entry.Kind: EntryKind.File })
-                        matched = samePath;
-                    else
+                    // Every v3 entry has a validated logical ID. Never infer a move from content.
+                    var parentSnap = LoadIndexed(parentGen);
+                    if (!parentSnap.ByLogicalId.TryGetValue(currentItem.LogicalId, out var candidates))
+                    {
+                        kinds[p] = ParentKind.Absent;
+                        continue;
+                    }
+                    if (candidates.Count != 1)
                     {
                         kinds[p] = ParentKind.IdentityBoundary;
                         continue;
                     }
+                    matched = candidates[0];
+                    if (matched.Entry.Kind != EntryKind.File) { kinds[p] = ParentKind.Absent; continue; }
                 }
                 var text = LinesOf(parentGen, matched);
                 parentLines[p] = text;
@@ -823,7 +787,7 @@ public sealed partial class SnapshotStore
         var parts = new List<string>();
         int historyCut = boundary - identityBoundaryLines;
         if (historyCut > 0) parts.Add(historyCut + " line(s) predate the readable history");
-        if (identityBoundaryLines > 0) parts.Add(identityBoundaryLines + " line(s) reached a legacy or ambiguous identity boundary");
+        if (identityBoundaryLines > 0) parts.Add(identityBoundaryLines + " line(s) reached an ambiguous identity boundary");
         if (unverified > 0) parts.Add(unverified + " line(s) cross an unavailable version");
         if (limited > 0) parts.Add(limited + " line(s) stopped at the ancestry bound");
         if (diff > 0) parts.Add(diff + " line(s) stopped at the diff budget");

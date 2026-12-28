@@ -81,7 +81,7 @@ internal sealed class ForkBaseline
                 ReFS.NoLinks(file);
                 using var input = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, 1);
                 if (Native.TryFileIdentity(input.SafeFileHandle) is not Guid id ||
-                    ReFS.HashFile(input, ct, out _) != item.Entry.Sha256)
+                    PayloadHash.Digest(input, ct, out _) != item.Entry.Sha256)
                     throw new InvalidDataException("Invalid replacement during advance.");
                 result.Recycled(item.Path, id);
             }
@@ -284,6 +284,7 @@ public sealed partial class SnapshotStore
     {
         using var meter = Measure(StorePhase.BindFork);
         var proof = tracking.PrepareIdle(path, ct, out int records);
+        proof.WatchIdle(this);
         if (meter != null) meter.JournalRecords = records;
         return proof;
     }

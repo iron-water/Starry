@@ -8,7 +8,7 @@ public sealed partial class SnapshotStore
 {
     // Disposable, like rotation and lock state. A reader takes one snapshot on its first eligible
     // capture. Concurrent stores may replace one another's hints without changing any generation.
-    // Only a verified physical payload can become an Owner in a published v2 manifest.
+    // Only a verified physical payload can become an Owner in a published v3 manifest.
     private bool loadedHints;
     private string SmallHintsPath => PathIn("locks", "small-owners.bin");
     private const int HintBytes = 16 << 20, HintHeader = 4 + 32, HintRecord = 32 + 16 + 2;

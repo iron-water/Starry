@@ -114,7 +114,7 @@ internal static class Cycles
             else next += timer.Elapsed.TotalMilliseconds;
             timer.Restart();
             if (ws.Current != oracle.Head(branch) || ws.Base != ws.Current ||
-                ReFS.CaptureManifest(path, hashContents: true).RootHash != oracle.Manifest(ws.Current).RootHash)
+                StoreVerification.DiskRoot(path) != oracle.Manifest(ws.Current).RootHash)
                 throw new InvalidDataException($"{route}/{mode} tree mismatch at cycle {cycle}");
             verify += timer.Elapsed.TotalMilliseconds;
             timer.Restart();

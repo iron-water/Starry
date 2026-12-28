@@ -115,7 +115,18 @@ internal static class BatchCaptureChecks
         var measured = Phases(auto);
         Check(measured[StorePhase.Scan].ParallelWorkerTime > TimeSpan.Zero &&
             measured[StorePhase.Scan].HashedBytes == 2L * block.Length && measured[StorePhase.Save].HashedBytes == 2L * block.Length &&
-            auto.Manifest(pair).RootHash == ReFS.CaptureManifest(tail, true).RootHash, "two large files parallelize and verify both copies");
+            auto.Manifest(pair).RootHash == new TreeManifest(ReFS.CaptureManifest(tail, true).Entries.Select(entry =>
+            {
+                // Independently frame the single 1 MiB leaf, including size and root count.
+                byte[] leaf = new byte[37], framed = new byte[45];
+                System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(leaf.AsSpan(1), block.Length);
+                Convert.FromHexString(entry.Sha256!).CopyTo(leaf, 5);
+                framed[0] = 2;
+                System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(framed.AsSpan(1), block.Length);
+                framed[9] = 1;
+                SHA256.HashData(leaf).CopyTo(framed, 13);
+                return entry with { Sha256 = Convert.ToHexString(SHA256.HashData(framed)) };
+            }).ToArray(), true).RootHash, "two large files parallelize and verify both copies");
         Console.WriteLine("PASS batch capture of eighty files across serial and parallel stores");
         if (native) CrossVolume(caseRoot);
     }

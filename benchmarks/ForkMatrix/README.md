@@ -135,8 +135,8 @@ stderr 打印总结，例如 `forkmatrix: all 13 checks passed (selected concurr
 - 只有抛出的异常逃逸或显式 `--keep` 才保留隔离目录，并把路径打到 stderr。检查失败需要现场时加 `--keep`。
 - 校验使用独立的确定性期望字节，不复用工作区或 Store 中的摘要作为期望：逐文件读取磁盘、逐文件
   `OpenRead`（独立验证全部文件；矩阵试验读改动文件）、核对 `Manifest` 的 `FileCount` / `LogicalBytes` /
-  `DirectoryCount` / `LinkCount` / `RootHash`，并把 Store 清单根摘要与 `ReFS.CaptureManifest(root, true)`
-  的磁盘全树摘要对比。
+  `DirectoryCount` / `LinkCount` / `RootHash`。磁盘全扫使用 `ReFS.CaptureManifest(root, true)`；对照 Store v3 时，
+  另从磁盘重算所有 ≥ 1 MiB 文件的固定块 Merkle 根，再用 `TreeManifest` 计算相同口径的全树摘要。
 
 ## 限制
 

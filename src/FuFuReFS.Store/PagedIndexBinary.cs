@@ -6,105 +6,181 @@ namespace FuFuReFS.Store;
 
 public sealed partial class SnapshotStore
 {
-    // Compact binary codec for disposable page index roots (FFPG\x03), prefix-compressed leaves (FFPL\x03)
-    // and optional directory-hash sidecars (FFPD\x03). Every field is strictly bounds-checked; any truncation,
-    // trailing garbage, invalid UTF-8 or malformed digest throws InvalidDataException so callers fall back to v2.
+    // FFPG is the generation header. FFPL records and FFPD directory hashes precede the
+    // authenticated root at the end of the file, so the writer can stream leaves once.
     private static class PagedIndexBinary
     {
         internal static ReadOnlySpan<byte> RootMagic => "FFPG\x03"u8;
         internal static ReadOnlySpan<byte> LeafMagic => "FFPL\x03"u8;
         internal static ReadOnlySpan<byte> DirsMagic => "FFPD\x03"u8;
 
-        internal static bool IsBinaryRoot(ReadOnlySpan<byte> body) => body.Length >= 5 && body[..5].SequenceEqual(RootMagic);
-        internal static bool IsBinaryLeaf(ReadOnlySpan<byte> body) => body.Length >= 5 && body[..5].SequenceEqual(LeafMagic);
-
         internal static byte[] EncodeRoot(PageRoot root)
         {
-            var writer = new BufferWriter(Math.Max(256, root.Pages.Length * 64 + root.Proof.Length * 48 + 128));
-            writer.WriteBytes(RootMagic);
-            writer.WriteInt64(root.Count);
-            byte metaFlags = 0;
-            if (root.TreeHash != null) metaFlags |= 1;
-            if (root.DirsDigest != null) metaFlags |= 2;
-            if (root.FileCount.HasValue) metaFlags |= 4;
-            if (root.LogicalBytes.HasValue) metaFlags |= 8;
-            if (root.Depth.HasValue) metaFlags |= 16;
-            if (root.PolicyVersion != null) metaFlags |= 32;
-            writer.WriteByte(metaFlags);
-            if (root.TreeHash != null) writer.WriteDigest(root.TreeHash);
-            if (root.DirsDigest != null) writer.WriteDigest(root.DirsDigest);
-            if (root.FileCount is { } fc) writer.WriteInt64(fc);
-            if (root.LogicalBytes is { } lb) writer.WriteInt64(lb);
-            if (root.Depth is { } depth) writer.WriteInt32(depth);
-            if (root.PolicyVersion != null) writer.WriteString(root.PolicyVersion);
-
-            writer.WriteInt32(root.Proof.Length);
-            foreach (var stamp in root.Proof)
+            var writer = new BufferWriter(root.Pages.Length * 80 + 256);
+            var tip = root.Header;
+            writer.WriteGuid(Guid.ParseExact(tip.Id.Key, "N"));
+            writer.WriteInt64(tip.CreatedUtc.Ticks);
+            writer.WriteString(tip.PolicyVersion);
+            writer.WriteByte((byte)tip.LogicalParents.Length);
+            foreach (var parent in tip.LogicalParents) writer.WriteGuid(Guid.ParseExact(parent.Key, "N"));
+            // The first stamp is the digest of this root, held in the fixed header.
+            writer.WriteInt32(tip.Depth);
+            foreach (var stamp in root.Chain.AsSpan(1))
             {
-                writer.WriteGuid(Guid.ParseExact(stamp.Id.Value, "N"));
-                if (stamp.Digest is not { Length: 32 }) throw new InvalidDataException("Invalid proof digest.");
+                writer.WriteGuid(Guid.ParseExact(stamp.Id.Key, "N"));
                 writer.WriteBytes(stamp.Digest);
             }
-
+            byte flags = 0;
+            if (tip.HistoryTruncated) flags |= 1;
+            if (tip.RootId.HasValue) flags |= 2;
+            if (tip.Cursor.HasValue) flags |= 4;
+            if (tip.Fork != null) flags |= 8;
+            if (tip.Fork?.Cursor != null) flags |= 16;
+            if (tip.Fork?.ParentIds != null) flags |= 32;
+            if (tip.Commit != null) flags |= 64;
+            writer.WriteByte(flags);
+            if (tip.RootId is { } rootId) writer.WriteGuid(rootId);
+            if (tip.Cursor is { } cursor) WriteCursor(writer, cursor);
+            if (tip.Fork is { } fork)
+            {
+                writer.WriteGuid(fork.RootId);
+                if (fork.Cursor is { } next) WriteCursor(writer, next);
+                // Rebound IDs are already materialized in the leaves. The flag keeps the
+                // delta comparison boundary without a second copy of the identity vector.
+            }
+            if (tip.Commit is { } audit)
+            {
+                byte fields = 0;
+                if (audit.Caller != null) fields |= 1;
+                if (audit.Message != null) fields |= 2;
+                if (audit.Origin != null) fields |= 4;
+                if (audit.CorrelationId != null) fields |= 8;
+                writer.WriteByte(fields);
+                if (audit.Caller != null) writer.WriteString(audit.Caller);
+                if (audit.Message != null) writer.WriteString(audit.Message);
+                if (audit.Origin != null) writer.WriteString(audit.Origin);
+                if (audit.CorrelationId != null) writer.WriteString(audit.CorrelationId);
+            }
+            if (tip.Removed.Length > 1_000_000) throw new InvalidDataException("Oversized removal list.");
+            writer.WriteInt32(tip.Removed.Length);
+            byte[] previous = [];
+            foreach (var path in tip.Removed) previous = writer.WritePrefixedString(path, previous);
+            writer.WriteInt64(root.Count);
+            writer.WriteInt64(root.FileCount);
+            writer.WriteInt64(root.LogicalBytes);
+            writer.WriteDigest(root.TreeHash);
+            writer.WriteDigest(root.DirsDigest);
+            writer.WriteInt32(root.DirsLength);
             writer.WriteInt32(root.Pages.Length);
-            byte[] prevPath = [];
+            previous = [];
             foreach (var fence in root.Pages)
             {
-                prevPath = writer.WritePrefixedString(fence.Last, prevPath);
+                previous = writer.WritePrefixedString(fence.Last, previous);
                 writer.WriteDigest(fence.Digest);
                 writer.WriteInt32(fence.Count);
+                writer.WriteGuid(Guid.ParseExact(fence.Owner.Key, "N"));
+                writer.WriteInt64(fence.Offset);
+                writer.WriteInt32(fence.Length);
+                if (fence.Updates != null) writer.WriteBytes(fence.Updates);
             }
             return writer.ToArray();
         }
 
-        internal static PageRoot DecodeRoot(ReadOnlySpan<byte> body)
+        private static void WriteCursor(BufferWriter writer, UsnCursor cursor)
+        {
+            writer.WriteString(cursor.VolumeId);
+            writer.WriteInt64(unchecked((long)cursor.JournalId));
+            writer.WriteInt64(cursor.NextUsn);
+            writer.WriteInt64(unchecked((long)cursor.MaximumSize));
+        }
+
+        private static UsnCursor ReadCursor(ref BufferReader reader) =>
+            new(reader.ReadString(), unchecked((ulong)reader.ReadInt64()), reader.ReadInt64())
+                { MaximumSize = unchecked((ulong)reader.ReadInt64()) };
+
+        // Validate each storage link using only the prefix, without allocating ancestor fence tables.
+        internal static void CheckAncestor(ReadOnlySpan<byte> body, ReadOnlySpan<ManifestStamp> chain)
         {
             var reader = new BufferReader(body);
-            if (!reader.ReadSpan(5).SequenceEqual(RootMagic)) throw new InvalidDataException("Invalid binary page root magic.");
-            long count = reader.ReadInt64();
-            byte metaFlags = reader.ReadByte();
-            if ((metaFlags & ~0x3F) != 0) throw new InvalidDataException("Invalid binary page root flags.");
-            string? treeHash = (metaFlags & 1) != 0 ? reader.ReadDigest() : null;
-            string? dirsDigest = (metaFlags & 2) != 0 ? reader.ReadDigest() : null;
-            long? fileCount = (metaFlags & 4) != 0 ? reader.ReadInt64() : null;
-            long? logicalBytes = (metaFlags & 8) != 0 ? reader.ReadInt64() : null;
-            int? depth = (metaFlags & 16) != 0 ? reader.ReadInt32() : null;
-            string? policyVersion = (metaFlags & 32) != 0 ? reader.ReadString() : null;
+            if (reader.ReadGuid() != Guid.ParseExact(chain[0].Id.Key, "N")) throw new InvalidDataException("Foreign storage ancestor.");
+            _ = reader.ReadInt64();
+            _ = reader.ReadString();
+            int parents = reader.ReadByte();
+            if (parents > 2) throw new InvalidDataException("Invalid logical parent count.");
+            _ = reader.ReadSpan(parents * 16);
+            if (reader.ReadInt32() != chain.Length - 1 || (chain.Length > 1 &&
+                (reader.ReadGuid() != Guid.ParseExact(chain[1].Id.Key, "N") || !reader.ReadSpan(32).SequenceEqual(chain[1].Digest))))
+                throw new InvalidDataException("Broken generation chain.");
+        }
 
-            int proofCount = reader.ReadInt32();
-            if (proofCount is < 1 or > 1_000_000) throw new InvalidDataException("Invalid binary proof count.");
-            var proof = new ManifestStamp[proofCount];
-            for (int i = 0; i < proofCount; i++)
+        internal static PageRoot DecodeRoot(ReadOnlySpan<byte> body, byte[] digest, long rootOffset)
+        {
+            var reader = new BufferReader(body);
+            var id = new GenerationId(reader.ReadGuid().ToString("N"));
+            long ticks = reader.ReadInt64();
+            if ((ulong)ticks > (ulong)DateTime.MaxValue.Ticks) throw new InvalidDataException("Invalid generation time.");
+            string policy = reader.ReadString();
+            int parentCount = reader.ReadByte();
+            if (parentCount > 2) throw new InvalidDataException("Invalid logical parent count.");
+            var parents = new GenerationId[parentCount];
+            for (int i = 0; i < parents.Length; i++) parents[i] = new(reader.ReadGuid().ToString("N"));
+            int depth = reader.ReadInt32();
+            if (depth < 0 || depth > reader.Remaining / 48) throw new InvalidDataException("Invalid storage depth.");
+            var chain = new ManifestStamp[depth + 1];
+            chain[0] = new(id, digest);
+            for (int i = 1; i < chain.Length; i++)
+                chain[i] = new(new(reader.ReadGuid().ToString("N")), reader.ReadSpan(32).ToArray());
+            byte flags = reader.ReadByte();
+            if ((flags & 128) != 0 || ((flags & 8) == 0 && (flags & 48) != 0))
+                throw new InvalidDataException("Invalid generation flags.");
+            Guid? rootId = (flags & 2) != 0 ? reader.ReadGuid() : null;
+            UsnCursor? cursor = (flags & 4) != 0 ? ReadCursor(ref reader) : null;
+            ForkTracking? fork = null;
+            if ((flags & 8) != 0)
+                fork = new(reader.ReadGuid(), (flags & 16) != 0 ? ReadCursor(ref reader) : null, (flags & 32) != 0 ? [] : null);
+            CommitMetadata? commit = null;
+            if ((flags & 64) != 0)
             {
-                var gid = new GenerationId(reader.ReadGuid().ToString("N"));
-                var digest = reader.ReadSpan(32).ToArray();
-                proof[i] = new(gid, digest);
+                byte fields = reader.ReadByte();
+                if (fields is 0 or > 15) throw new InvalidDataException("Invalid commit metadata flags.");
+                commit = new()
+                {
+                    Caller = (fields & 1) != 0 ? reader.ReadString() : null,
+                    Message = (fields & 2) != 0 ? reader.ReadString() : null,
+                    Origin = (fields & 4) != 0 ? reader.ReadString() : null,
+                    CorrelationId = (fields & 8) != 0 ? reader.ReadString() : null
+                };
             }
-
-            int pageCount = reader.ReadInt32();
-            if (pageCount is < 1 or > 10_000_000) throw new InvalidDataException("Invalid binary page count.");
-            var pages = new Fence[pageCount];
+            int removedCount = reader.ReadInt32();
+            if (removedCount < 0 || removedCount > reader.Remaining / 2 || removedCount > 1_000_000)
+                throw new InvalidDataException("Invalid removed name count.");
+            var removed = new string[removedCount];
             byte[] scratch = new byte[512];
             int prevLen = 0;
+            for (int i = 0; i < removedCount; i++) removed[i] = reader.ReadPrefixedString(ref scratch, ref prevLen);
+            var header = new Revision(id, depth > 0 ? chain[1].Id : null, depth, cursor, rootId, policy, [], removed,
+                parents, new DateTime(ticks, DateTimeKind.Utc), (flags & 1) != 0) { Fork = fork, Commit = commit };
+            long count = reader.ReadInt64(), files = reader.ReadInt64(), bytes = reader.ReadInt64();
+            string treeHash = reader.ReadDigest(), dirsDigest = reader.ReadDigest();
+            int dirsLength = reader.ReadInt32(), pageCount = reader.ReadInt32();
+            if (pageCount < 0 || pageCount > reader.Remaining / 66) throw new InvalidDataException("Invalid page count.");
+            var pages = new Fence[pageCount];
+            prevLen = 0;
             for (int i = 0; i < pageCount; i++)
             {
                 string last = reader.ReadPrefixedString(ref scratch, ref prevLen);
-                string digest = reader.ReadDigest();
-                int rowCount = reader.ReadInt32();
-                pages[i] = new(last, digest, rowCount);
+                string hash = reader.ReadDigest();
+                int rows = reader.ReadInt32();
+                if (rows is < 1 or > LeafCount) throw new InvalidDataException("Invalid fence row count.");
+                var owner = new GenerationId(reader.ReadGuid().ToString("N"));
+                long offset = reader.ReadInt64();
+                int length = reader.ReadInt32();
+                byte[]? updates = depth > 0 && owner == id ? reader.ReadSpan((rows + 7) / 8).ToArray() : null;
+                pages[i] = new(last, hash, rows, owner, offset, length, updates);
             }
             reader.EnsureEnd();
-            return new PageRoot(BinaryPageFormat, count, proof, pages)
-            {
-                TreeHash = treeHash,
-                DirsDigest = dirsDigest,
-                FileCount = fileCount,
-                LogicalBytes = logicalBytes,
-                Depth = depth,
-                PolicyVersion = policyVersion
-            };
+            return new(header, chain, count, files, bytes, treeHash, dirsDigest, rootOffset - dirsLength, dirsLength, pages);
         }
-
         internal static byte[] EncodeLeaf(Item[] rows)
         {
             var writer = new BufferWriter(rows.Length * 112 + 16);
@@ -226,7 +302,7 @@ public sealed partial class SnapshotStore
             var reader = new BufferReader(body);
             if (!reader.ReadSpan(5).SequenceEqual(DirsMagic)) throw new InvalidDataException("Invalid binary dir-hashes magic.");
             int count = reader.ReadInt32();
-            if (count is < 1 or > 10_000_000) throw new InvalidDataException("Invalid binary dir-hashes count.");
+            if (count < 1 || count > reader.Remaining / 34) throw new InvalidDataException("Invalid binary dir-hashes count.");
             var result = new Dictionary<string, byte[]>(count, ReFS.PathComparer);
             byte[] scratch = new byte[512];
             int prevLen = 0;
@@ -234,7 +310,8 @@ public sealed partial class SnapshotStore
             {
                 string dir = reader.ReadPrefixedString(ref scratch, ref prevLen);
                 byte[] digest = reader.ReadSpan(32).ToArray();
-                if (!result.TryAdd(dir, digest)) throw new InvalidDataException("Duplicate directory hash.");
+                if ((i == 0 ? dir != "" : !IsCanonicalPath(dir)) || !result.TryAdd(dir, digest))
+                    throw new InvalidDataException("Invalid directory hash path.");
             }
             reader.EnsureEnd();
             return result;
@@ -243,6 +320,7 @@ public sealed partial class SnapshotStore
         private sealed class BufferWriter(int initialCapacity)
         {
             private readonly ArrayBufferWriter<byte> buffer = new(initialCapacity);
+            private int expanded;
 
             internal void WriteByte(byte value)
             {
@@ -295,15 +373,18 @@ public sealed partial class SnapshotStore
 
             internal void WriteString(string text)
             {
-                int count = Encoding.UTF8.GetByteCount(text);
+                int count = StrictUtf8.GetByteCount(text);
+                if (count > 65536) throw new InvalidDataException("Oversized string in binary page.");
                 WriteVarUInt((uint)count);
-                Encoding.UTF8.GetBytes(text, buffer.GetSpan(count));
+                StrictUtf8.GetBytes(text, buffer.GetSpan(count));
                 buffer.Advance(count);
             }
 
             internal byte[] WritePrefixedString(string text, byte[] previous)
             {
-                byte[] current = Encoding.UTF8.GetBytes(text);
+                byte[] current = StrictUtf8.GetBytes(text);
+                if (current.Length > 65536 || (expanded += current.Length) > MaxExpandedPathBytes)
+                    throw new InvalidDataException("Oversized paths in binary page.");
                 int max = Math.Min(previous.Length, current.Length);
                 int shared = 0;
                 while (shared < max && previous[shared] == current[shared]) shared++;
@@ -319,7 +400,8 @@ public sealed partial class SnapshotStore
         private ref struct BufferReader(ReadOnlySpan<byte> data)
         {
             private readonly ReadOnlySpan<byte> data = data;
-            private int pos;
+            private int pos, expanded;
+            internal int Remaining => data.Length - pos;
 
             internal byte ReadByte()
             {
@@ -348,6 +430,8 @@ public sealed partial class SnapshotStore
                 {
                     if (shift >= 35) throw new InvalidDataException("Invalid varint in binary page.");
                     byte b = ReadByte();
+                    if ((shift == 28 && b > 15) || (shift > 0 && b == 0))
+                        throw new InvalidDataException("Noncanonical varint in binary page.");
                     result |= (uint)(b & 0x7F) << shift;
                     if ((b & 0x80) == 0) return result;
                     shift += 7;
@@ -369,7 +453,9 @@ public sealed partial class SnapshotStore
                 if (sharedU > (uint)prevLen || suffixU > 65536) throw new InvalidDataException("Invalid prefix-compressed path.");
                 int shared = (int)sharedU, suffix = (int)suffixU;
                 int total = shared + suffix;
-                if (total > 65536) throw new InvalidDataException("Oversized path in binary page.");
+                // Bound total decompression even when many short suffixes reuse a very long prefix.
+                if (total > 65536 || (expanded += total) > MaxExpandedPathBytes)
+                    throw new InvalidDataException("Oversized paths in binary page.");
                 if (total > scratch.Length) Array.Resize(ref scratch, Math.Max(total, scratch.Length * 2));
                 if (suffix > 0) ReadSpan(suffix).CopyTo(scratch.AsSpan(shared));
                 prevLen = total;

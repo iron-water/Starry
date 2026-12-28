@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Security.Cryptography;
 using System.Text.Json;
 using FuFuReFS;
 using FuFuReFS.Store;
@@ -72,7 +71,9 @@ try
             for (int n = 0; n < size; n += buffer.Length) f.Write(buffer, 0, Math.Min(buffer.Length, size - n));
         File.SetLastWriteTimeUtc(path, epoch);
     }
-    input = ReFS.CaptureManifest(source, true).RootHash;
+    var fixture = ReFS.CaptureManifest(source, true);
+    input = fixture.RootHash; // External input fingerprints stay comparable to the clone-only cases.
+    string indexRoot = scenario == "index" ? StoreVerification.DiskRoot(source, fixture) : input;
     fixtureMs = wall.Elapsed.TotalMilliseconds;
     if (scenario == "clone")
     {
@@ -122,13 +123,14 @@ try
                 var manifest = store.Manifest(seed);
                 double load = Since(t);
                 t = Mark();
-                Require(manifest.RootHash == input, "manifest");
+                Require(manifest.RootHash == indexRoot, "manifest");
                 double hash = Since(t);
                 t = Mark();
                 if (files != 0)
                 {
                     using var data = store.OpenRead(seed, Relative(files - 1));
-                    Require(Convert.ToHexString(SHA256.HashData(data)) == manifest.GetEntry(Relative(files - 1))!.Sha256, "read");
+                    var entry = manifest.GetEntry(Relative(files - 1))!;
+                    Require(data.Length == entry.Length && StoreVerification.Digest(data) == entry.Sha256, "read");
                 }
                 double read = Since(t);
                 rows.Add(new { r, reopen = r == 0 ? reopen : 0, load, hash, read, alloc = GC.GetTotalAllocatedBytes(true) - bytes, phases = Phases(store) });
@@ -164,7 +166,7 @@ try
                     var write = Phases(store);
                     t = Mark();
                     var audit = SnapshotStore.Open(db);
-                    foreach (var w in work) Require(audit.Manifest(w.Current).RootHash == ReFS.CaptureManifest(w.Root, true).RootHash, "checkpoint");
+                    foreach (var w in work) Require(audit.Manifest(w.Current).RootHash == StoreVerification.DiskRoot(w.Root), "checkpoint");
                     Require(checkpoints.All(c => c.ChangedPaths == dirty), "changes");
                     verify += Since(t);
                     t = Mark();
@@ -201,8 +203,8 @@ try
                 rows.Add(new { r, edit, commit, publish, cp.Incremental, cp.HashedFiles, cp.JournalRecords, cp.ScannedDirectories, write = Phases(store) });
             }
             t = Mark();
-            var expected = ReFS.CaptureManifest(ws.Root, true).RootHash;
-            Require(SnapshotStore.Open(db).Manifest(head).RootHash == expected, "latest");
+            var expected = ReFS.CaptureManifest(ws.Root, true);
+            Require(SnapshotStore.Open(db).Manifest(head).RootHash == StoreVerification.DiskRoot(ws.Root, expected), "latest");
             double verify = Since(t);
             t = Mark();
             ws.Destroy();
@@ -215,7 +217,7 @@ try
             double collect = Since(t);
             t = Mark();
             using var restored = SnapshotStore.Open(db).Fork("main", Path.Combine(root, "restored"));
-            Require(ReFS.CaptureManifest(restored.Root, true).RootHash == expected, "after GC");
+            Require(ReFS.CaptureManifest(restored.Root, true).RootHash == expected.RootHash, "after GC");
             restored.Destroy();
             rows.Add(new { lifecycle = true, reopen, open, phases, verify, close, plan, backup.UniqueBytes, collect, gc.ReclaimedBytes, restore = Since(t) });
         }

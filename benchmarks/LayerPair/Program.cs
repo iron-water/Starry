@@ -292,9 +292,24 @@ static string Digest(SnapshotStore store, GenerationId id, bool payload, bool in
 {
     static string Key(TreeEntry entry) => entry.RelativePath.Replace('\\', '/');
     var hashes = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-    if (payload) store.VisitFiles(id, (entry, file) => hashes.Add(Key(entry), SHA256.HashData(file)));
+    var manifest = store.Manifest(id);
+    // The cross-engine oracle consumes raw file SHA-256, not the Store's Merkle root. Even the
+    // metadata-only seed check must read large files to recover that independent fingerprint.
+    bool ReadPayload(TreeEntry entry) => payload || entry.Length >= StoreVerification.Block;
+    if (payload || manifest.Entries.Any(ReadPayload))
+        store.VisitFiles(id, (entry, file) =>
+        {
+            string path = Key(entry);
+            if (file.Length != entry.Length) throw new InvalidDataException(path);
+            if (entry.Length >= StoreVerification.Block && StoreVerification.Digest(file) != entry.Sha256)
+                throw new InvalidDataException("Store root mismatch: " + path);
+            byte[] flat = SHA256.HashData(file);
+            if (entry.Length < StoreVerification.Block && Convert.ToHexString(flat) != entry.Sha256)
+                throw new InvalidDataException("Store SHA-256 mismatch: " + path);
+            hashes.Add(path, flat);
+        }, ReadPayload);
     using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-    foreach (var entry in store.Manifest(id).Entries.OrderBy(Key, StringComparer.Ordinal))
+    foreach (var entry in manifest.Entries.OrderBy(Key, StringComparer.Ordinal))
     {
         string path = Key(entry);
         bool dir = entry.Kind == EntryKind.Directory;
@@ -303,9 +318,7 @@ static string Digest(SnapshotStore store, GenerationId id, bool payload, bool in
         string prefix = !includeDirectories ? "" : dir ? "D " : "F ";
         hash.AppendData(Encoding.UTF8.GetBytes(prefix + path + "\n"));
         if (dir) continue;
-        byte[] expected = Convert.FromHexString(entry.Sha256!);
-        if (payload && !hashes[path].AsSpan().SequenceEqual(expected)) throw new InvalidDataException(path);
-        hash.AppendData(expected);
+        hash.AppendData(ReadPayload(entry) ? hashes[path] : Convert.FromHexString(entry.Sha256!));
     }
     return Hex(hash.GetHashAndReset());
 }

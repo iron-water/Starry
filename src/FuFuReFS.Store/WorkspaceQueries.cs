@@ -1,5 +1,4 @@
 using System.Buffers;
-using System.Security.Cryptography;
 using System.Text;
 
 namespace FuFuReFS.Store;
@@ -224,7 +223,7 @@ public sealed partial class LogicalWorkspace
             read += count;
         }
         if (read != data.Length || stream.Length != entry.Length ||
-            Convert.ToHexString(SHA256.HashData(data)) != entry.Sha256)
+            PayloadHash.Digest(data) != entry.Sha256)
             throw new InvalidDataException("Working file changed during search: " + entry.RelativePath);
         return data;
     }
@@ -593,7 +592,7 @@ public sealed partial class SnapshotStore
         internal FileStream Open(TreeEntry entry) => store.OpenOwner(Require(entry));
 
         /// <summary>Read one complete regular file of the pinned snapshot and verify its stored length and, when
-        /// the manifest carries one, its SHA-256 digest.</summary>
+        /// the manifest carries one, its Store payload digest.</summary>
         internal byte[] ReadAll(TreeEntry entry, CancellationToken ct)
         {
             var item = Require(entry);
@@ -604,7 +603,7 @@ public sealed partial class SnapshotStore
                 stream.ReadExactly(data);
             }
             if (ReFS.IsDigest(item.Entry.Sha256) &&
-                !string.Equals(Convert.ToHexString(SHA256.HashData(data)), item.Entry.Sha256, StringComparison.Ordinal))
+                !string.Equals(PayloadHash.Digest(data), item.Entry.Sha256, StringComparison.Ordinal))
                 throw new InvalidDataException("Stored payload digest mismatch: " + entry.RelativePath);
             return data;
         }

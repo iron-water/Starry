@@ -35,7 +35,7 @@ public sealed partial class ChangeSet
             RemoveLength: endLine, MaxBytes: maxBytes));
     }
 
-    internal sealed record FrozenInput(FileStream File, long Length, string Digest)
+    internal sealed record FrozenInput(FileStream File, long Length, string Digest, byte[]? Leaves)
     {
         // A copied recipe and its edited sibling may run on different workers. Never share a mutable position.
         internal void Read(long offset, Span<byte> target)
@@ -62,19 +62,28 @@ public sealed partial class ChangeSet
             System.IO.FileOptions.DeleteOnClose);
         try
         {
-            string sha = CopyInput(input, file, store.Options.MaxLogicalBytes, ct);
+            string sha = CopyInput(input, file, store.Options.MaxLogicalBytes, ct, merkle: true, out var leaves);
             long length = file.Position;
             file.Flush();
             file.Position = 0;
-            if (ReFS.HashFile(file, ct, out long read) != sha || read != length)
+            if (PayloadHash.Digest(file, ct, out long read) != sha || read != length)
                 throw new InvalidDataException("Transaction input spool mismatch.");
-            Add(new(kind, path, Input: new(file, length, sha)));
+            Add(new(kind, path, Input: new(file, length, sha, leaves)));
         }
         catch { file.Dispose(); throw; }
     }
 
-    internal static string CopyInput(Stream input, FileStream output, long limit, CancellationToken ct)
+    // Workspace.WriteCurrent verifies an ordinary file using a flat SHA-256. Only the private
+    // transaction input needs to retain block hashes for comparing a subsequent overwrite.
+    internal static string CopyInput(Stream input, FileStream output, long limit, CancellationToken ct) =>
+        CopyInput(input, output, limit, ct, merkle: false, out _);
+
+    private static string CopyInput(Stream input, FileStream output, long limit, CancellationToken ct,
+        bool merkle, out byte[]? leaves)
     {
+        leaves = null;
+        ArrayBufferWriter<byte>? hashes = null;
+        int remaining = PayloadHash.Block;
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         byte[] buffer = ArrayPool<byte>.Shared.Rent(128 << 10);
         try
@@ -82,15 +91,29 @@ public sealed partial class ChangeSet
             while (true)
             {
                 ct.ThrowIfCancellationRequested();
-                int n = input.Read(buffer, 0, buffer.Length);
+                int n = input.Read(buffer, 0, Math.Min(buffer.Length, remaining));
                 if (n == 0) break;
                 if (n > limit - output.Position) throw new NotSupportedException("Stream exceeds the store byte limit.");
                 hash.AppendData(buffer, 0, n);
                 output.Write(buffer, 0, n);
+                if (merkle && (remaining -= n) == 0)
+                {
+                    FinishLeaf();
+                    remaining = PayloadHash.Block;
+                }
             }
             ct.ThrowIfCancellationRequested();
-            return Convert.ToHexString(hash.GetHashAndReset());
+            if (hashes == null) return Convert.ToHexString(hash.GetHashAndReset());
+            if (remaining != PayloadHash.Block) FinishLeaf();
+            leaves = hashes.WrittenSpan.ToArray();
+            return PayloadHash.Root(leaves, output.Position);
         }
         finally { ArrayPool<byte>.Shared.Return(buffer); }
+
+        void FinishLeaf()
+        {
+            hashes ??= new();
+            hashes.Advance(hash.GetHashAndReset(hashes.GetSpan(SHA256.HashSizeInBytes)));
+        }
     }
 }

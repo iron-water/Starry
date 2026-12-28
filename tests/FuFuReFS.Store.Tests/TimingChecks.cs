@@ -53,7 +53,12 @@ internal static class TimingChecks
         var rescan = store.TakeTimings().Single(t => t.Phase == StorePhase.Scan);
         Check(rescan.JournalRecords == next.JournalRecords && rescan.LastFallbackReason == next.FallbackReason &&
               rescan.HashedBytes == (next.Incremental ? 4 : block + 11), "journal and fallback accounting");
-        Parallel.For(0, 4, _ => { using var file = store.OpenRead(id, "small"); Check(file.ReadByte() == 1, "seed"); });
+        Parallel.For(0, 4, _ =>
+        {
+            Check(store.Manifest(id).FileCount == 2, "full page scan");
+            using var file = store.OpenRead(id, "small");
+            Check(file.ReadByte() == 1, "seed");
+        });
         Check(store.TakeTimings().Single(t => t.Phase == StorePhase.LoadIndex).Calls == 4, "concurrent loads");
         var unmeasured = SnapshotStore.Open(store.Root);
         Check(unmeasured.Manifest(id).FileCount == 2 && unmeasured.TakeTimings().Count == 0, "off by default");

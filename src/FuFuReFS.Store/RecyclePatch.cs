@@ -142,6 +142,7 @@ public sealed partial class SnapshotStore
             horizon = RepairPrivate(root, proof, remove, add, attributes, rebound, horizon, ct);
         ct.ThrowIfCancellationRequested();
         proof.Commit(tip, horizon, rebound, ct);
+        proof.WatchIdle(this);
         work = new(add.FileCount, remove.FileCount, index.FileCount - add.FileCount, scanned, relaxed ? 1 : 0);
         return true;
     }
@@ -179,7 +180,7 @@ public sealed partial class SnapshotStore
         else
         {
             using var input = new FileStream(handle, FileAccess.Read, 1);
-            digest = ReFS.HashFile(input, ct, out _, HashBufferSize(item.Entry.Length));
+            digest = PayloadHash.Digest(input, ct, out _);
         }
         if (digest != item.Entry.Sha256) throw new InvalidDataException("Restored content mismatch.");
         return id;

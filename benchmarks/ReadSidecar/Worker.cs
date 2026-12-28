@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using FuFuReFS;
@@ -77,23 +76,13 @@ static class Worker
         bool timings = args.Contains("--timings");
         bool warm = args.Contains("--warm");
         bool once = args.Contains("--once");
+        if (mode is not ("v3" or "sidecar" or "sidecar_walk")) throw new ArgumentException("Unknown mode: " + mode);
         var plan = JsonSerializer.Deserialize<Plan>(File.ReadAllText(Path.Combine(expectedDir, "plan.json")))!;
         var expected = StoreSidecar.ParseRows(File.ReadAllBytes(Path.Combine(expectedDir, "expected.jsonl")));
         var store = SnapshotStore.Open(storeRoot, new StoreOptions { CollectTimings = timings });
         if (store.Options.PolicyVersion != "1") throw new InvalidDataException("Expected the default policy version.");
-        if (warm)
-        {
-            // Same process already decoded a generation once. Manifest warms the v2 load path (Brotli, JSON metadata,
-            // index and tree code) without filling the store's read cache, and the sidecar warms its own decoder.
-            // The timed call still performs a complete index load and verification.
-            var warmHead = store.Head(plan.Branch);
-            _ = store.Manifest(warmHead);
-            if (mode != "v2")
-            {
-                using var warmIndex = SidecarIndex.TryOpen(storeRoot, sidecarDir, warmHead, store.Options.PolicyVersion, out _);
-                if (warmIndex != null) Execute(op, mode, store, storeRoot, sidecarDir, plan, warmIndex);
-            }
-        }
+        // Warm the same operation on both sides. The timed call still opens a fresh sidecar.
+        if (warm) Verify(op, mode, Execute(op, mode, store, storeRoot, sidecarDir, plan, null), plan, expected);
 
         var cold = Execute(op, mode, store, storeRoot, sidecarDir, plan, null);
         Verify(op, mode, cold, plan, expected);
@@ -101,7 +90,7 @@ static class Worker
         var repeat = new List<double>();
         for (int i = 0; i < repeats; i++) repeat.Add(Execute(op, mode, store, storeRoot, sidecarDir, plan, null).Ms);
         var cached = new List<double>();
-        if (mode != "v2")
+        if (mode != "v3")
         {
             using var index = OpenIndex(store, storeRoot, sidecarDir, plan);
             index.CachePages = true;
@@ -146,17 +135,19 @@ static class Worker
             return new OpResult { Ms = timer.Elapsed.TotalMilliseconds, Items = 1, Value = id.Value };
         }
         var head = store.Head(plan.Branch);
-        if (mode == "v2")
+        if (mode == "v3")
         {
             if (op == "list")
             {
-                var manifest = store.Manifest(head);
-                var children = manifest.Entries.Where(e => Fmt.Comparer.Equals(Path.GetDirectoryName(e.RelativePath)!, plan.List.Dir)).ToArray();
-                return new OpResult
+                var names = new List<string>();
+                string? after = null;
+                do
                 {
-                    Ms = timer.Elapsed.TotalMilliseconds, Items = children.Length,
-                    Names = [.. children.Select(e => Path.GetFileName(e.RelativePath))]
-                };
+                    var page = store.ReadDirectoryPage(head, plan.List.Dir, after);
+                    foreach (var child in page.Entries) names.Add(Path.GetFileName(child.RelativePath));
+                    after = page.NextAfter;
+                } while (after != null);
+                return new OpResult { Ms = timer.Elapsed.TotalMilliseconds, Items = names.Count, Names = [.. names] };
             }
             if (op == "full")
             {
@@ -237,12 +228,12 @@ static class Worker
         }
         if (op == "full")
         {
-            if (mode == "v2")
+            if (mode == "v3")
             {
                 if (result.Items != expected.Length || result.RootHash != plan.RootHash)
-                    throw new InvalidDataException("v2 manifest count or root hash mismatch.");
+                    throw new InvalidDataException("v3 manifest count or root hash mismatch.");
                 for (int i = 0; i < expected.Length; i++)
-                    if (result.Entries![i] != expected[i].Entry) throw new InvalidDataException("v2 entry mismatch: " + expected[i].Entry.RelativePath);
+                    if (result.Entries![i] != expected[i].Entry) throw new InvalidDataException("v3 entry mismatch: " + expected[i].Entry.RelativePath);
             }
             else
             {
@@ -257,7 +248,7 @@ static class Worker
         }
         var target = TargetOf(op, plan);
         byte[] content = result.Content ?? throw new InvalidDataException("No content read.");
-        if (content.Length != target.Bytes || Convert.ToHexString(SHA256.HashData(content)) != target.Sha256)
+        if (content.Length != target.Bytes || SnapshotStore.ContentDigest(content) != target.Sha256)
             throw new InvalidDataException("Content mismatch: " + target.Path);
     }
 
@@ -277,7 +268,7 @@ static class Worker
     }
 }
 
-/// <summary>Builds one sidecar in a fresh process so the v2 export is a true cold load.</summary>
+/// <summary>Builds one sidecar in a fresh process so the v3 export is a true cold load.</summary>
 static class BuilderRole
 {
     public static int Run(string[] args)

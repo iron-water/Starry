@@ -51,13 +51,15 @@ public sealed record GcReport(int Removed, long ReclaimedBytes, long RemainingBy
     /// per-call limit stopped the sweep; repeating the same call continues.</summary>
     public bool Complete { get; init; } = true;
 }
+/// <summary>One unique backup source. Sha256 is always its whole-file SHA-256.</summary>
 public sealed record BackupFile(string Sha256, long Bytes, string Source, IReadOnlyList<string> RestorePaths);
 public sealed record BackupPlan(IReadOnlyList<string> Metadata, IReadOnlyList<BackupFile> Files)
 {
     public long UniqueBytes => Files.Sum(f => f.Bytes);
     public IReadOnlyList<string> Rebuildable { get; } = Array.AsReadOnly(new[]
     {
-        ".open.lock", "locks/", "workspaces/*.lease", "generations/*.building/", "generations/*/rotation/"
+        ".open.lock", "locks/", "workspaces/*.lease", "generations/*.building/", "generations/*/rotation/",
+        "generations/*/merkle/"
     });
 }
 
@@ -164,9 +166,17 @@ public sealed partial class SnapshotStore
                 if (item.Owner is not { } owner) continue;
                 owners.Add(owner);
                 string p = Source(item);
-                if (!files.TryAdd(p, item)) continue;
+                if (!files.TryAdd(p, item))
+                {
+                    var prior = files[p].Entry;
+                    if (prior.Length != item.Entry.Length || prior.Sha256 != item.Entry.Sha256)
+                        throw new InvalidDataException("Conflicting generation source: " + p);
+                    continue;
+                }
                 ReFS.NoLinks(p);
-                if (new FileInfo(p).Length != item.Entry.Length) throw new InvalidDataException("Invalid generation source: " + p);
+                var source = new FileInfo(p);
+                if (source.Length != item.Entry.Length || options == null && !source.IsReadOnly)
+                    throw new InvalidDataException("Invalid generation source: " + p);
             }
         }
         return new(revisions, owners, metadata, inactive, files, expire, cut);
@@ -177,9 +187,16 @@ public sealed partial class SnapshotStore
     {
         using var guard = Enter(ct, true);
         var plan = LockedBackupPlan(ct);
+        var files = new List<BackupFile>(plan.Files.Length);
         foreach (var file in plan.Files)
-            if (ReFS.HashFile(file.Source, ct) != file.Sha256) throw new InvalidDataException("Damaged backup source: " + file.Source);
-        return plan;
+        {
+            ct.ThrowIfCancellationRequested();
+            using var input = File.OpenRead(file.Source);
+            var hashes = PayloadDigestStream.HashFile(input, file.Bytes, ct);
+            if (hashes.Digest != file.Digest) throw new InvalidDataException("Damaged backup source: " + file.Source);
+            files.Add(new(hashes.Sha256, file.Bytes, file.Source, file.RestorePaths));
+        }
+        return new(plan.Metadata, files);
     }
 
     private long Truncate(RevisionInfo info)
@@ -218,6 +235,7 @@ public sealed partial class SnapshotStore
         long total = 0;
         var sizes = new Dictionary<GenerationId, long>();
         var candidates = new List<GcCandidate>();
+        HashSet<string>? liveTables = null;
         foreach (var dir in Directory.EnumerateDirectories(Path.Combine(Root, "generations")))
         {
             ct.ThrowIfCancellationRequested();
@@ -242,6 +260,21 @@ public sealed partial class SnapshotStore
                 if (relative.StartsWith("files" + Path.DirectorySeparatorChar, StringComparison.Ordinal))
                 {
                     if (live.Files.ContainsKey(file.FullName)) continue;
+                }
+                else if (relative.StartsWith("merkle" + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                {
+                    // A live name can still refer to a payload in an expired owner generation.
+                    if (liveTables == null)
+                    {
+                        liveTables = new(ReFS.PathComparer);
+                        foreach (var item in live.Files.Values)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            if (item.Entry.Length >= PayloadHash.Block)
+                                liveTables.Add(PayloadHash.Table(Generation(item.Owner!.Value), item.SourcePath));
+                        }
+                    }
+                    if (liveTables.Contains(file.FullName)) continue;
                 }
                 else if (relative.StartsWith("rotation" + Path.DirectorySeparatorChar, StringComparison.Ordinal))
                 {

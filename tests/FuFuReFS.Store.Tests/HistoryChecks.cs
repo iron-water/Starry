@@ -1,5 +1,3 @@
-using System.IO.Compression;
-using System.Security.Cryptography;
 using System.Text.Json;
 using FuFuReFS;
 using FuFuReFS.Store;
@@ -72,44 +70,30 @@ internal static class HistoryChecks
         try { s.FindMergeBase(unrelated, follow); throw new Exception("missing cut marker"); }
         catch (InvalidOperationException e) when (e.Message.Contains("truncated")) { Check(true, "truncated ancestry fails closed"); }
         open.Destroy();
-        var legacy = P("v1");
-        Directory.CreateDirectory(legacy);
         string platform = OperatingSystem.IsWindows() ? "Windows" : "Unix";
-        File.WriteAllText(Path.Combine(legacy, "format"), JsonSerializer.Serialize("FuFuReFS.Store/1/" + platform));
-        // A v1 backup can include the bytes of an owner without a manifest for that owner.
-        var owner = Directory.CreateDirectory(Path.Combine(legacy, "generations", pivot.Value, "files"));
-        var retained = Path.Combine(owner.FullName, "retained");
-        File.WriteAllBytes(retained, "from-v1"u8.ToArray());
-        var original = new TreeEntry("retained", EntryKind.File, 7, File.GetLastWriteTimeUtc(retained).Ticks,
-            Sha256: Convert.ToHexString(SHA256.HashData("from-v1"u8)));
-        void Old(GenerationId id, GenerationId? parent)
+        foreach (string old in new[] { $"1/{platform}", $"2/{platform}", $"2/{platform}/migrating", $"3/{platform}/migrating" })
         {
-            var dir = Directory.CreateDirectory(Path.Combine(legacy, "generations", id.Value));
-            object[] updates = parent == null ? [new { Entry = original, Owner = pivot, Attributes = FileAttributes.Normal, Policy = EntryPolicy.Track }] : [];
-            var old = new { Id = id, Parent = parent, Depth = parent == null ? 0 : 1, PolicyVersion = "1", Updates = updates, Removed = Array.Empty<string>() };
-            using var data = new MemoryStream();
-            using (var zip = new BrotliStream(data, CompressionLevel.Fastest, true)) JsonSerializer.Serialize(zip, old);
-            using var file = File.Create(Path.Combine(dir.FullName, "manifest.bin"));
-            file.Write("FFGEN\x01"u8); file.Write(SHA256.HashData(data.ToArray())); file.Write(data.ToArray());
+            var legacy = Directory.CreateDirectory(P("old-" + old.Replace('/', '-'))).FullName;
+            string oldMarker = Path.Combine(legacy, "format");
+            string oldFormat = JsonSerializer.Serialize("FuFuReFS.Store/" + old);
+            File.WriteAllText(oldMarker, oldFormat);
+            try { SnapshotStore.Open(legacy); throw new Exception("Accepted old store " + old); }
+            catch (InvalidDataException e) when (e.Message.Contains("FuFuReFS.Store/3/")) { }
+            Check(File.ReadAllText(oldMarker) == oldFormat && Directory.GetFileSystemEntries(legacy).Length == 1,
+                "old and migrating stores are rejected without mutation " + old);
+            using var busy = File.Open(Path.Combine(legacy, ".open.lock"), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+            try { SnapshotStore.Open(legacy); throw new Exception("Accepted active old store " + old); }
+            catch (InvalidDataException e) when (e.Message.Contains("FuFuReFS.Store/3/")) { }
+            Check(File.ReadAllText(oldMarker) == oldFormat && busy.Length == 0 && Directory.GetFileSystemEntries(legacy).Length == 2,
+                "refuse old format before attempting its active lock " + old);
         }
-        Old(start, null); Old(delta, start);
-        var v2 = SnapshotStore.Open(legacy);
-        Check(v2.GetRevision(start).HistoryTruncated && v2.GetRevision(delta).LogicalParents.Single() == start &&
-            v2.GetRevision(delta).StorageParent == start && v2.Manifest(delta).FileCount == 1, "v1 upgrade retains provable edges only");
-        v2.CreateBranch("migrated", delta);
-        v2.CollectGarbage();
-        using (var reader = new StreamReader(v2.OpenRead(delta, "retained")))
-            Check(reader.ReadToEnd() == "from-v1" && v2.PlanBackup().Files.Count == 1,
-                "v1 payload-only owners survive migration, GC and backup");
-        File.WriteAllText(Path.Combine(legacy, "format"), JsonSerializer.Serialize($"FuFuReFS.Store/2/{platform}/migrating"));
-        Check(SnapshotStore.Open(legacy).FindMergeBase(start, delta) == start, "interrupted upgrade is resumable");
         string marker = P("store/format");
-        string format = JsonSerializer.Serialize("FuFuReFS.Store/2/" + platform);
+        string format = JsonSerializer.Serialize("FuFuReFS.Store/3/" + platform);
         Check(File.ReadAllText(marker) == format && File.ReadAllText(P("store/locks/gc")) == "1",
-            "bootstrap writes canonical v2 JSON");
+            "bootstrap writes canonical v3 JSON");
         File.WriteAllText(marker, " " + format + "\n");
-        Check(SnapshotStore.Open(P("store")).Head("trunk") == next, "noncanonical valid v2 marker reopens");
-        File.WriteAllText(marker, format.Replace("/2/", "/9/"));
+        Check(SnapshotStore.Open(P("store")).Head("trunk") == next, "noncanonical valid v3 marker reopens");
+        File.WriteAllText(marker, format.Replace("/3/", "/9/"));
         try { SnapshotStore.Open(P("store")); throw new Exception("accepted unexpected version"); }
         catch (InvalidDataException) { Check(true, "same-length incompatible store format rejected"); }
         finally { File.WriteAllText(marker, format); }

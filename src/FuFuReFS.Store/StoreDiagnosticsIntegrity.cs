@@ -3,7 +3,7 @@ namespace FuFuReFS.Store;
 /// <summary>Options for SnapshotStore.CheckIntegrity. The check is read-only and may read every live payload.</summary>
 public sealed record IntegrityOptions
 {
-    /// <summary>Recompute SHA-256 for each referenced payload. False verifies presence and recorded length only.</summary>
+    /// <summary>Recompute each referenced payload's Store digest. False verifies presence and recorded length only.</summary>
     public bool HashPayloads { get; init; } = true;
     /// <summary>Include manifests that no branch head, pin or workspace reaches. Such generations are usually
     /// unpublished candidates waiting for collection.</summary>
@@ -44,8 +44,8 @@ public sealed record StoreIntegrity(
 }
 
 /// <summary>Recorded logical and content-deduplicated payload accounting. UniquePayloads counts distinct
-/// SHA-256 digests and StoredSources distinct owner-relative stored copies; every byte field is a sum of
-/// manifest-recorded lengths, not physical allocation or reserved space.</summary>
+/// pairs of length and Store digest. StoredSources counts distinct owner-relative copies. Byte fields
+/// sum the logical lengths recorded in the manifests.</summary>
 public sealed record PayloadStatistics(
     int Generations,
     long Files,
@@ -59,7 +59,7 @@ public sealed record PayloadStatistics(
     long StoredSourceBytes,
     int ReclaimedExcluded)
 {
-    /// <summary>Logical bytes attributed to entries whose SHA-256 was already counted in the same scope.</summary>
+    /// <summary>Logical bytes attributed to entries whose content was already counted in the same scope.</summary>
     public long DuplicateLogicalBytes => LogicalBytes - UniquePayloadBytes;
 }
 
@@ -86,7 +86,7 @@ public sealed partial class SnapshotStore
                 bool readOnly = attributes.HasFlag(FileAttributes.ReadOnly);
                 if (hash)
                 {
-                    string digest = ReFS.HashFile(source, ct, out long bytes);
+                    string digest = PayloadHash.Digest(source, ct, out long bytes);
                     check = new(true, bytes, digest, readOnly, null);
                 }
                 else
@@ -109,7 +109,7 @@ public sealed partial class SnapshotStore
 
     /// <summary>Verifies manifests, storage and logical chains and every payload referenced by the inspected
     /// snapshots without following links or writing state. A payload only verifies when it is a plain read-only
-    /// file whose length and recomputed SHA-256 match the manifest; a writable payload is reported and still
+    /// file whose length and recomputed payload digest match the manifest; a writable payload is reported and still
     /// hashed. Holds the shared store lock while hashing, so exclusive collection and backup planning wait.
     /// Expired generations are verified from metadata only.</summary>
     public StoreIntegrity CheckIntegrity(IntegrityOptions? options = null, CancellationToken ct = default)
@@ -164,7 +164,7 @@ public sealed partial class SnapshotStore
                 ids.Add(id);
             }
         }
-        var digests = new Dictionary<string, long>(StringComparer.Ordinal);
+        var digests = new HashSet<(string Digest, long Length)>();
         var sources = new Dictionary<string, long>(ReFS.PathComparer);
         long files = 0, directories = 0, links = 0, snapshotOnly = 0, logical = 0;
         foreach (var id in ids)
@@ -180,7 +180,7 @@ public sealed partial class SnapshotStore
             {
                 if (entry.Kind != EntryKind.File) continue;
                 if (entry.SnapshotOnly) snapshotOnly++;
-                _ = digests.TryAdd(entry.Sha256!, entry.Length);
+                digests.Add((entry.Sha256!, entry.Length));
             }
             foreach (var item in index.Items.Values)
             {
@@ -189,7 +189,7 @@ public sealed partial class SnapshotStore
             }
         }
         long uniqueBytes = 0;
-        foreach (long length in digests.Values) uniqueBytes = checked(uniqueBytes + length);
+        foreach (var content in digests) uniqueBytes = checked(uniqueBytes + content.Length);
         long storedBytes = 0;
         foreach (long length in sources.Values) storedBytes = checked(storedBytes + length);
         return new(ids.Count, files, directories, links, snapshotOnly, logical, digests.Count, uniqueBytes,
@@ -260,7 +260,7 @@ public sealed partial class SnapshotStore
                 bool hash = !hashPayloads || string.Equals(check.Sha256, expect.Sha256, StringComparison.Ordinal);
                 if (hashPayloads && !hash)
                     problems.Add(new("payload-hash", expect.Path,
-                        $"{source}: manifest records {expect.Sha256}, stored SHA-256 is {check.Sha256}"));
+                        $"{source}: manifest records {expect.Sha256}, stored payload digest is {check.Sha256}"));
                 if (length && hash && check.ReadOnly)
                 {
                     verifiedSources++;

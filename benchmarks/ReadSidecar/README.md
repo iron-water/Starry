@@ -1,6 +1,8 @@
 # 可丢弃只读旁路索引（E · 小样本验证）
 
-针对 [后续调优规划](../../docs/design/performance-next.md) E 项第一点：在真实 v2 库上生成一份**可丢弃的只读辅助索引**，独立校验、临时写入后原子改名，损坏、过期或截断即丢弃并回退 v2；比较新进程首读、目录分页、少量路径查询、同进程重复读，以及构建成本的摊销次数，判断是否值得进入生产化。E 项第二点（热点小文件 Pack）由 [SmallFilePack](../SmallFilePack/README.md) 覆盖，本轮未重跑。
+针对 [后续调优规划](../../docs/design/performance-next.md) E 项第一点：在真实 Store 上生成一份**可丢弃的只读辅助索引**，比较新进程首读、目录分页、点查、同进程重复读及构建成本的摊销次数。索引只用于实验；拒绝、回退、重建由独立校验用例观察，计时用例遇到校验失败直接退出。热点小文件 Pack 另见 [SmallFilePack](../SmallFilePack/README.md)。
+
+**当前脚手架面向 Store v3。** 基准模式和输出列为 `v3`、`v3_*`，`env.json` 同时记录 `store_format` 和 `sidecar_version`。下方 2026-12-15 的归档数据、状态表和结论来自 Store v2，不能当作 v3 结果。
 
 ## 复现
 
@@ -12,7 +14,9 @@ dotnet artifacts/next06/readsidecar/bin/ReadSidecar/release/ReadSidecar.dll run 
 # 更小的定位样本（20 目录 × 10 文件）：在上一行末尾加 --smoke
 ```
 
-本轮记录的表来自固定提交 `06ca976` 的源码快照（工作树 `src/` 同时被其他会话修改，故按 `StoreSource` 固定）：
+## 历史 v2 复现说明
+
+以下是当时的命令，须使用归档时的 `benchmarks/ReadSidecar` 源码和项目文件。当前驱动依赖 v3 的分页和摘要 API，不能仅替换 `StoreSource` 指向 v2。历史表来自固定提交 `06ca976` 的源码快照（工作树 `src/` 同时被其他会话修改，故按 `StoreSource` 固定）：
 
 ```powershell
 $out = "$PWD\artifacts\next06\readsidecar\base"
@@ -25,21 +29,21 @@ dotnet artifacts/next06/readsidecar/base-build/bin/ReadSidecar/release/ReadSidec
 
 输出目录写 `env.json`、`build.csv`、`cold.csv`、`diag.csv`、`amortization.csv`、`verify.csv`、`raw.jsonl`，同内容逐行打印到 stdout。[本轮记录](results/2026-12-15/)是该固定快照一次运行的表格与原始 JSONL；前面用工作树 `src` 构建的两次运行（`run2`/`run3`）与它中位数互差约 10% 以内，结果一致。本轮期间本机有其他会话并行工作，固定快照首次运行在 `encode`/`verify` 阶段出现离群（315/451 ms），已重测，记录表为复测结果。
 
-## 实验装置
+## 当前实验装置（Store v3）
 
-- **夹具**：`source` 下 100 个目录（`d000`–`d099`）各 10 个 11–14 字节文件，另有 `d000\nested\deep.txt`；共 101 个目录、1,103 条目。`store` 由 `Initialize("main", source)` 建首代 `gen0`，`Attach` 后改 `d050` 的 10 个文件得 `gen1`，再改 `d050\f1` 并新增 `d050\new.txt` 得 `gen2`，两代都发布到 `main`。目标代 `gen2` 的存储父链为 `gen2→gen1→gen0`（深度 3，`gen0` 承载 1,103 条完整条目，`gen1`/`gen2` 是小增量）。索引只为 `gen2` 构建，放在库目录**旁边**的 `sidecar\`，不进入 `SnapshotStore`。
+- **夹具**：`source` 下 100 个目录（`d000`–`d099`）各 10 个 11–14 字节文件，另有 `d000\nested\deep.txt`；初始共 101 个目录、1,102 条目；新增文件后为 1,103 条目。`store` 由 `Initialize("main", source)` 建首代 `gen0`，`Attach` 后改 `d050` 的 10 个文件得 `gen1`，再改 `d050\f1` 并新增 `d050\new.txt` 得 `gen2`，两代都发布到 `main`。通常存储父链为 `gen2→gen1→gen0`，实际链长以 `build.csv` 的 `chain` 为准。索引只为 `gen2` 构建，放在库目录**旁边**的 `sidecar\`，不进入 `SnapshotStore`。
 - **进程角色**：`run` 建夹具并派生子进程；`build` 在独立进程构建一份索引；`worker` 在**新进程**里做一次读。进程启动与 `SnapshotStore.Open` 都在计时之外；计时区间从 `store.Head("main")` 开始，包含完整读取与关闭。
-  - `v2`：`OpenRead`（或 `Manifest`）→ 读文件 / 取条目；`full` 另计 `RootHash`（`root_hash_ms`）。
+  - `v3`：点查用 `OpenRead`，列表用 `ReadDirectoryPage` 逐页读完，`full` 用 `Manifest` 并另计取 `RootHash` 的时间（`root_hash_ms`）。
   - `sidecar`：`SidecarIndex.TryOpen`（读根记录、平台/大小写/格式/策略/代/链摘要与 `data.reclaimed` 校验）→ 定位页 → 读并校验页 SHA-256 → 按 owner 定位 `generations/<owner>/files/...` 读内容。每次调用都重新打开并校验，不跨调用信任内存状态。
   - `sidecar_walk`：同一次查找再逐级确认祖先目录条目存在（本样本 3 页）。
   - `head`：只做 `store.Head`，用于观察新进程固定成本。
 - **两条序列**（各 3 个样本，`sample=1` 逆序，`cold.csv` 记录 `order`，逐次值见 `raw.jsonl`）：
-  - `cold`：进程内第一次读库，含 .NET 首次 JIT / JSON 元数据 / Brotli 预热。
-  - `warm`：同进程先 `Manifest(head)`（预热 v2 装载路径但**不**填充读缓存），sidecar 侧先打开并读一次；计时调用仍是一次全新的完整装载与校验，只有 JIT、序列化元数据与系统缓存是热的。
-- **重复读**：冷调用之后在同一进程再执行 5 次（`full` 3 次），报告其中位数（`repeat_median_ms`）。sidecar 侧每次重新打开、重新校验链与页；`cached_repeat_median_ms` 复用已解码的根记录与页（进程内信任），对应 v2 自己的读缓存命中。
-- **校验**：内容按 `ExportJsonLines` 记录的 SHA-256 与长度核对；列表按名称集合核对；`full` 逐条核对条目（侧路索引不含 `FileId`，两侧都去掉该字段比较）；不一致即子进程失败退出。构建后另用新实例重开并 `Scan()` 全量比对（`verify_ms`）。
+  - `cold`：进程内第一次执行该操作，包含首次 JIT 和解码成本。
+  - `warm`：两侧均先执行同一种操作一次。v3 的完整清单可能命中读缓存；sidecar 计时调用仍重新打开并校验。
+- **重复读**：冷调用之后在同一进程再执行 5 次（`full` 3 次），报告其中位数（`repeat_median_ms`）。sidecar 侧每次重新打开、重新校验链与页；`cached_repeat_median_ms` 复用已解码的根记录与页（进程内信任），不同于 v3 读缓存的有效页复核。
+- **校验**：内容按 `ExportJsonLines` 记录的长度和 Store 摘要核对（小于 1 MiB 为整文件 SHA-256，否则为固定块 Merkle 根）；列表按名称集合核对；`full` 逐条核对条目（侧路索引不含 `FileId`，两侧都去掉该字段比较）；不一致即子进程失败退出。构建后另用新实例重开并 `Scan()` 全量比对（`verify_ms`）。
 
-## 索引格式（v1 原型）
+## 索引格式（FFSIDE 版本 2，区别于 Store 版本）
 
 ```
 file  = [32B 根的 SHA-256][4B 根体长度][根体][页负载...]
@@ -47,11 +51,12 @@ root  = magic "FFSIDE"(6) version(1) flags(1) platform(1) caseRule(1) storeForma
         chain[n × (32 字符代 id + 32B 清单 SHA-256)] owners[32 字符代 id] entryCount pageCount payloadOffset(u64)
         pages[n × (offset(u64) length(u32) 页 SHA-256 parent name)]      // (parent, name) 按平台比较器升序
 page  = entryCount + 条目（name kind length lastWriteUtcTicks sha256 linkTarget internalAbsolute mode
-        snapshotOnly owner 序号 ownerPath attributes policy）
+        snapshotOnly owner 序号 ownerPath attributes policy logicalId[16]）
 ```
 
 - 一页对应一个父目录的直接子项，按名称排序；点查 = 二分页表 + 读 1 页；目录分页 = 读该父目录 1 页（或顺序页）。
-- 绑定项：magic/版本、平台、大小写规则（Windows = OrdinalIgnoreCase，与 `ReFS.PathComparer` 一致）、库 `format` 标记（`FuFuReFS.Store/2/Windows`）、`PolicyVersion`、代 id、**整条存储父链的清单摘要**（与 Store 自己 `ManifestStamp` 证明同一口径），以及目标代的 `data.reclaimed` 标记。
+- 绑定项：magic/版本、平台、大小写规则（Windows = OrdinalIgnoreCase，与 `ReFS.PathComparer` 一致）、库 `format` 的精确 JSON 标记（`"FuFuReFS.Store/3/Windows"`）、`PolicyVersion`、代 id、**整条存储父链的清单摘要**，以及目标代的 `data.reclaimed` 标记。
+- 逐个检查 `manifest.bin` 的 `FFPG` 版本 3 文件头、尾部根长度、根 SHA-256 和根中的代 id。侧车绕过 Store 的逐页读取，因此还绑定每份完整清单（包括文件头、叶页、目录摘要和根）的 SHA-256；这比只复核根读取更多数据。`index_bytes` 只统计侧车，不含链复核。新增 `leaf_flip` 与 `root_length` 验证用例分别损坏本地叶和根长度。
 - 写入：同目录临时文件 → `Flush(true)` → `File.Move(overwrite: true)` 原子改名；读取方任何一项校验失败都返回状态码给调用方，由调用方丢弃并可重建。
 
 ## 本轮结果（2026-12-15，`06ca976` 快照，1,103 条目）

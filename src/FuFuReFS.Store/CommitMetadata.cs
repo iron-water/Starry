@@ -7,8 +7,7 @@ namespace FuFuReFS.Store;
 /// optional, but at least one has to be present so an empty record is never stored. Values are kept
 /// verbatim and validated strictly: no control characters (a message may contain tab and line breaks),
 /// no leading or trailing whitespace outside the message, valid UTF-16 text and a bounded UTF-8 length.
-/// The member is optional on disk: manifests written before it existed read back with no metadata and
-/// older v2 readers ignore the property they do not know.</summary>
+/// The v3 manifest header records whether metadata is present.</summary>
 public sealed record CommitMetadata
 {
     /// <summary>Maximum UTF-8 bytes of <see cref="Caller"/>. Shared by every identifier field.</summary>

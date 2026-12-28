@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-
 namespace FuFuReFS.Store;
 
 /// <summary>How one observed generation differs from the next older state along the same path lineage.</summary>
@@ -109,6 +107,7 @@ public sealed record FileHistoryPage
 /// produced it. Consecutive generations with the same bytes and kind share one record.</summary>
 public sealed record FileContentVersion
 {
+    /// <summary>Manifest digest from <see cref="TreeEntry.Sha256"/>. Files of 1 MiB or more use the Store Merkle root.</summary>
     public required string Sha256 { get; init; }
     public required long Length { get; init; }
     /// <summary>Generation where this content appears (or where an unproven older state leaves it unverified).</summary>
@@ -232,7 +231,7 @@ public sealed partial class SnapshotStore
         var bytes = new byte[(int)length];
         try { file.ReadExactly(bytes); }
         catch (EndOfStreamException e) { throw new InvalidDataException("Stored payload is shorter than its manifest: " + item.Path, e); }
-        if (Convert.ToHexString(SHA256.HashData(bytes)) != item.Entry.Sha256)
+        if (PayloadHash.Digest(bytes) != item.Entry.Sha256)
             throw new InvalidDataException("Stored payload does not match its manifest digest: " + item.Path);
         return bytes;
     }

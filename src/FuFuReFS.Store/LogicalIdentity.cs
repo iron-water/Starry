@@ -5,8 +5,7 @@ public sealed record IdentityVersion(GenerationId Generation, Guid LogicalId, Tr
 
 public sealed partial class SnapshotStore
 {
-    /// <summary>Identity survives edits, moves and storage compaction, not copies. Older v2 entries use
-    /// a path-derived seed until touched by an identity-aware writer; old renames cannot be inferred.</summary>
+    /// <summary>Identity survives edits, moves and storage compaction. Copies receive a new identity.</summary>
     public Guid? GetLogicalId(GenerationId generation, string path, CancellationToken ct = default)
     {
         using var access = Enter(ct);

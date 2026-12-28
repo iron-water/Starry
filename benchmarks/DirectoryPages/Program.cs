@@ -126,7 +126,8 @@ static void N1(string dir, int count)
     int shared = current.Seen.Intersect(old.Seen).Count();
     Check(shared == old.Seen.Count - 1 && writer.Written == 1 && checkpoint.ChangedPaths == 2 * expected.Length, "N1 sharing");
     Log(new { test = "rename", count, entries = expected.Length, checkpoint, checkpointMs, reopenMs,
-        initialV2Bytes = Size(initial), deltaV2Bytes = Size(id), seed.WrittenBytes, initialHeader, seedPages = seed.Written,
+        storeFormat = JsonSerializer.Deserialize<string>(File.ReadAllBytes(Path.Combine(db, "format"))),
+        initialManifestBytes = Size(initial), deltaManifestBytes = Size(id), seed.WrittenBytes, initialHeader, seedPages = seed.Written,
         writer.Visited, writer.Written, deltaPageBytes = writer.WrittenBytes, header, shared, renameMs, verified = true });
     var flat = Path.Combine(dir, "flat");
     var bytes = Codec.Encode(expected.Select(r => new Edge(r, null)).ToArray());

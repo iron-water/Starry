@@ -11,6 +11,9 @@
     <RepositoryUrl>https://github.com/iron-water/FuFuReFS</RepositoryUrl>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="FuFuReFS.Daemon" />
+    <InternalsVisibleTo Include="FuFuReFS.Client" />
+    <InternalsVisibleTo Include="FuFuReFS.Store.Tests" />
     <ProjectReference Include="../FuFuReFS/FuFuReFS.csproj" />
     <None Include="../../README.md" Pack="true" PackagePath="/" />
     <None Include="../../LICENSE" Pack="true" PackagePath="/" />

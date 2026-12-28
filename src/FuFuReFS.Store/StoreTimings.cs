@@ -59,7 +59,7 @@ public sealed partial class SnapshotStore
         internal string Hash(string path, CancellationToken ct)
         {
             long start = Stopwatch.GetTimestamp();
-            string result = ReFS.HashFile(path, ct, out long bytes);
+            string result = PayloadHash.Digest(path, ct, out long bytes);
             Hashed(start, bytes);
             return result;
         }

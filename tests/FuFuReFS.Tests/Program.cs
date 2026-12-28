@@ -9,6 +9,7 @@ try
 {
     UnixCloneChecks.Run(tmp.CreateSubdirectory("unix-clone"));
     FidelityChecks.Run(tmp.CreateSubdirectory("fidelity"));
+    SecurityAuditChecks.Run(tmp.CreateSubdirectory("audit"));
     RefsAdvancedChecks.RunPortable(tmp.CreateSubdirectory("refs-advanced"));
     Portable(tmp);
     FeatureChecks.Basics(tmp.CreateSubdirectory("features"));
@@ -25,6 +26,7 @@ try
         try
         {
             FidelityChecks.Run(real.CreateSubdirectory("fidelity"));
+            SecurityAuditChecks.Run(real.CreateSubdirectory("audit"));
             NativeClones(real, tmp, caps, args.Contains("--quota"));
             if (OperatingSystem.IsWindows()) WindowsCopyChecks(real.CreateSubdirectory("chunk"), checked((int)caps.ClusterBytes));
             RefsAdvancedChecks.RunNative(real.CreateSubdirectory("refs-advanced"), tmp, caps);

@@ -56,9 +56,7 @@ public static partial class LocalBackup
             string workspaces = Path.Combine(staging, "workspaces");
             if (Directory.Exists(workspaces) && Directory.EnumerateFiles(workspaces, "*", SearchOption.AllDirectories).Any())
                 throw new InvalidDataException("Restored store contains workspace bindings.");
-            var stagedPlan = staged.PlanBackup(ct);
-            if (stagedPlan.Metadata.Any(path => ReFS.Within(path, workspaces)))
-                throw new InvalidDataException("Restored store contains workspace bindings.");
+            staged.VerifyRestoredPayloads(ct);
             ct.ThrowIfCancellationRequested();
             if (Directory.Exists(target) || File.Exists(target))
                 throw new IOException("The restore destination appeared during restore: " + target);
@@ -94,5 +92,35 @@ public static partial class LocalBackup
         // Set the timestamp while the fresh file is still writable, then apply the exact exported flags.
         File.SetLastWriteTimeUtc(path, new DateTime(entry.LastWriteUtcTicks, DateTimeKind.Utc));
         File.SetAttributes(path, entry.Attributes & PreservedAttributes);
+    }
+}
+
+public sealed partial class SnapshotStore
+{
+    // Chunk receipts authenticate the restored bytes independently of the Store manifests. Check each
+    // retained physical owner, including distinct copies of one digest, before publishing the tree.
+    internal void VerifyRestoredPayloads(CancellationToken ct)
+    {
+        using var guard = Enter(ct, exclusive: true);
+        var live = Trace(null, ct);
+        string workspaces = Path.Combine(Root, "workspaces");
+        if (live.Metadata.Any(path => ReFS.Within(path, workspaces)))
+            throw new InvalidDataException("Restored store contains workspace bindings.");
+        foreach (var (path, item) in live.Files)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (item.Entry.Length < PayloadHash.Block)
+            {
+                VerifyOwner(item, null, ct);
+                continue;
+            }
+            using var file = OpenOwner(item);
+            long length = item.Entry.Length;
+            var leaves = PayloadHash.Leaves(file.SafeFileHandle, length, ct);
+            if (PayloadHash.Root(leaves, length) != item.Entry.Sha256)
+                throw new InvalidDataException("Restored payload does not match its manifest: " + path);
+            // USNs belong to the restored files. Rebuild only after applying the final timestamps and flags.
+            PayloadHash.Save(Generation(item.Owner!.Value), item.SourcePath, length, leaves, file.SafeFileHandle);
+        }
     }
 }

@@ -36,20 +36,11 @@ public sealed partial class SnapshotStore
             (this.store, pagedRoot, this.id, this.ct) = (store, root, id, ct);
             sparseOverlay = new(ReFS.PathComparer);
             leafCache = [];
-            files = root.FileCount!.Value;
-            bytes = root.LogicalBytes!.Value;
+            files = root.FileCount;
+            bytes = root.LogicalBytes;
         }
 
-        private Item? GetBaseline(string path)
-        {
-            if (basis != null) return basis.Items.Get(path);
-            try
-            {
-                if (store.TryReadOneFromRoot(pagedRoot!, path, out var found, leafCache)) return found;
-            }
-            catch (Exception e) when (PageMiss(e)) { }
-            throw new PageIndexFallbackException();
-        }
+        private Item? GetBaseline(string path) => basis != null ? basis.Items.Get(path) : store.ReadRow(pagedRoot!, path, leafCache);
 
         private Item? GetCurrent(string path) =>
             items != null ? items.Get(path)
@@ -171,10 +162,18 @@ public sealed partial class SnapshotStore
             if (op.Kind == ChangeSet.Kind.Write)
             {
                 length = content.Length;
+                var original = old?.Owner == id ? recipes.GetValueOrDefault(path)?.Source : old;
+                if (length < PayloadHash.Block && original?.Entry.Length < PayloadHash.Block) original = null;
                 string? digest = op.Input?.Digest;
                 if (old != null && old.Owner != id && old.Entry.Length == length)
                 {
-                    digest ??= Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(op.Bytes!));
+                    if (digest == null && length >= PayloadHash.Block)
+                    {
+                        var leaves = store.LiteralBlockHashes(op.Bytes!, ct);
+                        content = content with { LiteralLeaves = leaves };
+                        digest = PayloadHash.Root(leaves, length);
+                    }
+                    digest ??= PayloadHash.Digest(op.Bytes!);
                     if (old.Entry.Sha256 == digest)
                     {
                         // Equal caller bytes alone cannot vouch for a reused payload on disk.
@@ -183,7 +182,7 @@ public sealed partial class SnapshotStore
                         return;
                     }
                 }
-                recipe = FileRecipe.Create(content, digest);
+                recipe = FileRecipe.Create(content, digest, original);
             }
             else
             {
@@ -333,7 +332,7 @@ public sealed partial class SnapshotStore
         internal Revision Build(string stage, GenerationId parent)
         {
             SavePayloads(stage);
-            int basisDepth = basis?.Depth ?? pagedRoot!.Depth!.Value;
+            int basisDepth = basis?.Depth ?? pagedRoot!.Header.Depth;
             bool compact = basisDepth >= store.Options.CompactEvery - 1;
             IEnumerable<Item> updates = compact ? items!.Values : touched.Select(GetCurrent).OfType<Item>();
             return new(id, compact ? null : parent, compact ? 0 : basisDepth + 1, null, null,
@@ -368,14 +367,11 @@ public sealed partial class SnapshotStore
         CancellationToken ct, CommitMetadata? metadata, out PublishResult result)
     {
         result = default!;
-        if (HasCachedSnapshot(expected) || !CanReadPageIndex(expected)) return false;
-        PageRoot? root;
-        try { root = TryRoot(expected, ct); }
-        catch (Exception e) when (PageMiss(e)) { return false; }
-        if (root is not { FileCount: not null, LogicalBytes: not null, Depth: { } depth, PolicyVersion: { } policy } ||
-            depth >= Options.CompactEvery - 1)
-            return false;
-        if (policy != Options.PolicyVersion) throw new InvalidOperationException("Path policy changed. Recapture the tree first.");
+        if (HasCachedSnapshot(expected)) return false;
+        var root = ReadRoot(expected, ct);
+        if (root.Header.Depth >= Options.CompactEvery - 1) return false;
+        if (root.Header.PolicyVersion != Options.PolicyVersion)
+            throw new InvalidOperationException("Path policy changed. Recapture the tree first.");
         var id = GenerationId.New();
         var plan = new ChangePlan(this, root, id, ct);
         bool changed;

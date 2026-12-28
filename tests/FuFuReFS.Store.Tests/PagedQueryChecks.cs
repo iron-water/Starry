@@ -1,11 +1,10 @@
-using System.Security.Cryptography;
 using System.Text;
 using FuFuReFS;
 using FuFuReFS.Store;
 
 // Verifies LogicalWorkspace query wiring (Snapshot, ListDirectory, ListDirectoryPage, Glob, GlobPage,
 // ReadBytes, ReadLines), sparse ChangePlan commits, exact TreeHash parity across full & incremental
-// builds, zero LoadIndex calls on indexed reopened stores, and binary v3 tamper fallback.
+// builds, zero LoadIndex calls on indexed reopened stores, and binary v3 tamper rejection.
 internal static class PagedQueryChecks
 {
     private static void Check(bool ok, string label)
@@ -24,7 +23,7 @@ internal static class PagedQueryChecks
     private static void AutomaticPages(string root)
     {
         var options = new StoreOptions { CollectTimings = true };
-        Check(options.UsePageIndex && !options.ShareWholeFiles && !options.TrustMetadataOnRescan &&
+        Check(!options.ShareWholeFiles && !options.TrustMetadataOnRescan &&
             options.ForkReadAheadBytes == 0 && options.SharedSmallFileEntries == 0 &&
             !options.CloneOptions.FlushSourceBeforeClone && !options.CloneOptions.AtomicSourceClone &&
             options.CloneOptions.MaxParallelism <= 8, "automatic pages leave negative defaults disabled");
@@ -32,16 +31,15 @@ internal static class PagedQueryChecks
         Directory.CreateDirectory(Path.Combine(dir, "empty"));
         for (int i = 0; i < 998; i++) File.WriteAllText(Path.Combine(dir, $"r{i:D3}"), "x");
         string db = Path.Combine(root, "db");
-        string Pages(GenerationId id) => Path.Combine(db, "locks", "pages-v1", id.Value + ".root");
-        bool HasPages(GenerationId id) => File.Exists(Pages(id)) &&
-            File.ReadAllBytes(Pages(id)).AsSpan(32, 5).SequenceEqual("FFPG\x03"u8);
+        string Pages(GenerationId id) => Path.Combine(db, "generations", id.Value, "manifest.bin");
+        bool HasPages(GenerationId id) => File.ReadAllBytes(Pages(id)).AsSpan().StartsWith("FFPG\x03"u8);
         var store = SnapshotStore.Open(db, options);
         var initial = store.Initialize("main", dir);
-        Check(!Directory.Exists(Path.GetDirectoryName(Pages(initial))), "999 entries pay no page writes");
+        Check(HasPages(initial) && store.GetPageIndexReport(initial).Pages == 4, "999 entries use native pages");
         using var create = store.BeginChanges("main", initial);
         create.Write("new", "one"u8);
         var full = create.Commit().Head;
-        Check(HasPages(full), "1,000 entries including the directory start automatic binary indexing");
+        Check(HasPages(full), "1,000 entries including the directory retain native binary indexing");
         var cold = SnapshotStore.Open(db, options);
         using (var ws = cold.OpenLogicalWorkspace("main"))
         {
@@ -56,10 +54,8 @@ internal static class PagedQueryChecks
         using var shrink = SnapshotStore.Open(db).BeginChanges("main", delta);
         shrink.Delete("new");
         var small = shrink.Commit().Head;
-        Check(!File.Exists(Pages(small)), "a shrinking sparse delta returns to the memory path");
-        File.WriteAllBytes(Pages(delta), [1, 2, 3]);
-        using (var reader = new StreamReader(SnapshotStore.Open(db).OpenRead(delta, "new")))
-            Check(reader.ReadToEnd() == "two", "corrupt automatic page root falls back to v2");
+        Check(HasPages(small) && SnapshotStore.Open(db).Manifest(small).Entries.Count == 999,
+            "a shrinking generation still resolves all surviving pages");
         File.WriteAllText(Path.Combine(dir, "new"), "import");
         var imported = store.Initialize("large", dir);
         Check(HasPages(imported), "initial import builds binary pages at the boundary");
@@ -70,11 +66,6 @@ internal static class PagedQueryChecks
             Check(HasPages(checkpoint.Id), "workspace checkpoint maintains pages for the effective tree");
             ws.Destroy();
         }
-        var off = SnapshotStore.Open(db, options with { UsePageIndex = false });
-        Check(!File.Exists(Pages(off.Initialize("off", dir))), "explicit false disables automatic maintenance");
-        using var read = off.OpenLogicalWorkspace("large");
-        Check(read.Stat("new")?.Length == 6 && off.TakeTimings().Any(x => x.Phase == StorePhase.LoadIndex),
-            "explicit false reads the authoritative manifest even with existing pages");
     }
 
     internal static void Run(string root)
@@ -108,21 +99,20 @@ internal static class PagedQueryChecks
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or NotSupportedException) { }
 
         string storePath = Path.Combine(root, "store");
-        var buildStore = SnapshotStore.Open(storePath, new StoreOptions { UsePageIndex = true });
+        var buildStore = SnapshotStore.Open(storePath);
         var gen0 = buildStore.Initialize("main", source);
         var manifest0 = buildStore.Manifest(gen0);
-        var fullReport = buildStore.BuildPageIndex(gen0);
+        var fullReport = buildStore.GetPageIndexReport(gen0);
         Check(!fullReport.Incremental && fullReport.Pages >= 5, "binary page index built for 1200+ entries");
 
         // Confirm on-disk binary magic FFPG\x03 and FFPL\x03.
-        string pageArea = Path.Combine(storePath, "locks", "pages-v1");
-        byte[] rootRaw = File.ReadAllBytes(Path.Combine(pageArea, gen0.Value + ".root"));
-        Check(rootRaw.Length > 37 && rootRaw.AsSpan(32, 5).SequenceEqual("FFPG\x03"u8), "large tree uses compact binary root magic");
-        string firstLeaf = Directory.EnumerateFiles(pageArea, "*.leaf").First();
-        Check(File.ReadAllBytes(firstLeaf).AsSpan(0, 5).SequenceEqual("FFPL\x03"u8), "large tree uses compact binary leaf magic");
+        byte[] rootRaw = File.ReadAllBytes(Path.Combine(storePath, "generations", gen0.Value, "manifest.bin"));
+        Check(rootRaw.AsSpan().StartsWith("FFPG\x03"u8), "large tree uses compact binary root magic");
+        Check(rootRaw.AsSpan(41).StartsWith("FFPL\x03"u8) && rootRaw.AsSpan().IndexOf("FFPD\x03"u8) > 41,
+            "the primary manifest stores both leaves and directory hashes");
 
         // Reopen with CollectTimings = true so we can prove zero LoadIndex calls on all paged operations!
-        var timedOptions = new StoreOptions { UsePageIndex = true, CollectTimings = true };
+        var timedOptions = new StoreOptions { CollectTimings = true };
         void AssertNoFullLoad(SnapshotStore s, string label)
         {
             var timings = s.TakeTimings();
@@ -245,8 +235,8 @@ internal static class PagedQueryChecks
         }
         AssertNoFullLoad(writerStore, "CreateLogicalWorkspace + sparse ChangeSet commit");
 
-        // Verify sparse commit matches authoritative v2 replay & incremental BuildPageIndex produces exact TreeHash!
-        var verifyStore = SnapshotStore.Open(storePath, new StoreOptions { UsePageIndex = false });
+        // Verify sparse commit matches a full page scan & incremental GetPageIndexReport produces exact TreeHash!
+        var verifyStore = SnapshotStore.Open(storePath);
         var manifest1 = verifyStore.Manifest(gen1);
         Check(manifest1.GetEntry("d02/new_sparse.txt") != null &&
               manifest1.GetEntry("d02/sub_sparse/inside.txt") != null &&
@@ -256,25 +246,25 @@ internal static class PagedQueryChecks
               manifest1.GetEntry("d04/f003.txt") == null,
               "sparse commit manifest matches every added, moved, copied and deleted path");
 
-        var incReport = buildStore.BuildPageIndex(gen1);
+        var incReport = buildStore.GetPageIndexReport(gen1);
         Check(incReport.Incremental && incReport.SharedPages > 0 && incReport.RewrittenPages < incReport.Pages,
-            "incremental binary BuildPageIndex reuses untouched leaves after sparse commit");
+            "incremental binary GetPageIndexReport reuses untouched leaves after sparse commit");
 
         var reopened1 = SnapshotStore.Open(storePath, timedOptions);
         using (var ws1 = reopened1.OpenLogicalWorkspace("lane"))
         {
             var snap1 = ws1.Snapshot();
-            Check(snap1.Stamp == manifest1.RootHash, "incremental binary BuildPageIndex preserves bit-exact TreeManifest.RootHash");
+            Check(snap1.Stamp == manifest1.RootHash, "incremental binary GetPageIndexReport preserves bit-exact TreeManifest.RootHash");
             Check(Encoding.UTF8.GetString(ws1.ReadBytes("d02/f010.md").Data) == "edited-in-sparse\n" &&
                   Encoding.UTF8.GetString(ws1.ReadBytes("d02/sub_sparse/inside.txt").Data) == "nested-new\n" &&
                   ws1.Stat("d04/f003.txt") == null &&
                   ws1.Stat("d04/f001_renamed.txt") != null,
                   "reopened queries serve incrementally updated binary pages");
         }
-        AssertNoFullLoad(reopened1, "reopened queries after incremental binary BuildPageIndex");
+        AssertNoFullLoad(reopened1, "reopened queries after incremental binary GetPageIndexReport");
 
         // 3. Stale cursor rejection across generations on paged path.
-        using (var wsStale = SnapshotStore.Open(storePath, new StoreOptions { UsePageIndex = true }).OpenLogicalWorkspace("lane"))
+        using (var wsStale = SnapshotStore.Open(storePath).OpenLogicalWorkspace("lane"))
         {
             var oldPage = wsStale.ListDirectoryPage("d03", 10);
             var oldLines = wsStale.ReadLines("d05/nested/deep.txt", 1, 1, 4096);
@@ -284,13 +274,13 @@ internal static class PagedQueryChecks
                 Check(b.Commit().Published, "advance branch for stale cursor test");
             }
             var gen2 = wsStale.Head;
-            buildStore.BuildPageIndex(gen2);
+            buildStore.GetPageIndexReport(gen2);
             Throws<InvalidOperationException>(() => wsStale.ListDirectoryPage(oldPage.Next!), "stale paged directory cursor rejected");
             Throws<InvalidOperationException>(() => wsStale.ReadLines(oldLines.Next!), "stale paged line cursor rejected");
         }
 
         // 4. Sparse ChangePlan fallback cases (directory delete & quota limit & path past last fence).
-        using (var wsFallback = SnapshotStore.Open(storePath, new StoreOptions { UsePageIndex = true }).OpenLogicalWorkspace("main"))
+        using (var wsFallback = SnapshotStore.Open(storePath).OpenLogicalWorkspace("main"))
         {
             using var b = wsFallback.BeginChanges();
             b.Delete("d05", recursive: true);
@@ -300,7 +290,7 @@ internal static class PagedQueryChecks
                 "sparse ChangePlan safely falls back on recursive directory delete and tail paths");
         }
         {
-            var quotaStore = SnapshotStore.Open(storePath, new StoreOptions { UsePageIndex = true, MaxFiles = (int)manifest0.FileCount });
+            var quotaStore = SnapshotStore.Open(storePath, new StoreOptions { MaxFiles = (int)manifest0.FileCount });
             using var b = quotaStore.BeginChanges("main", quotaStore.Head("main"));
             // Adding a new file after deleting d05 won't overflow, so test on gen0 directly with a branch at gen0.
             quotaStore.CreateBranch("quota-b", gen0);
@@ -309,68 +299,36 @@ internal static class PagedQueryChecks
             Throws<NotSupportedException>(() => bq.Commit(), "sparse ChangePlan enforces MaxFiles quota");
         }
 
-        // 5. Binary v3 tamper & corruption fallback tests on a branch pinned at gen1.
+        // 5. Cold lookup and a sparse commit must both fail closed on a damaged local page.
         buildStore.CreateBranch("tamper-lane", gen1);
-        var pristine = Directory.EnumerateFiles(pageArea).ToDictionary(f => Path.GetFileName(f)!, File.ReadAllBytes);
-        void Restore()
+        string file = Path.Combine(storePath, "generations", gen1.Value, "manifest.bin");
+        byte[] original = File.ReadAllBytes(file);
+        var attributes = File.GetAttributes(file);
+        File.SetAttributes(file, attributes & ~FileAttributes.ReadOnly);
+        try
         {
-            foreach (string f in Directory.EnumerateFiles(pageArea).ToArray()) File.Delete(f);
-            foreach (var (name, data) in pristine) File.WriteAllBytes(Path.Combine(pageArea, name), data);
+            var damaged = original.ToArray();
+            damaged[^1] ^= 1;
+            File.WriteAllBytes(file, damaged);
+            var cold = SnapshotStore.Open(storePath);
+            using var ws = cold.OpenLogicalWorkspace("tamper-lane");
+            Throws<InvalidDataException>(() => ws.Snapshot(), "damaged root rejected");
+            Throws<InvalidDataException>(() => ws.ListDirectoryPage("d03", 10), "damaged root rejects directory cursor");
+            Throws<InvalidDataException>(() => ws.Glob("d05/*.md"), "damaged root rejects glob");
+            damaged = original.ToArray();
+            damaged[41] ^= 1;
+            File.WriteAllBytes(file, damaged);
+            Throws<InvalidDataException>(() => ws.ReadBytes("d02/f010.md"), "damaged local leaf rejected");
+            using var edit = ws.BeginChanges();
+            edit.Write("d02/f010.md", "after-corrupt-leaf\n"u8);
+            Throws<InvalidDataException>(() => edit.Commit(), "sparse commit rejects damaged touched leaf");
+            Check(cold.Head("tamper-lane") == gen1, "damaged sparse edit leaves the branch unchanged");
         }
-        void AssertFallback(string label)
+        finally
         {
-            var s = SnapshotStore.Open(storePath, new StoreOptions { UsePageIndex = true });
-            using var w = s.OpenLogicalWorkspace("tamper-lane");
-            Check(w.Snapshot().Stamp == manifest1.RootHash &&
-                  Encoding.UTF8.GetString(w.ReadBytes("d02/f010.md").Data) == "edited-in-sparse\n" &&
-                  w.ListDirectoryPage("d03", 10).TotalEntries == 100 &&
-                  w.Glob("d05/*.md").Count == 20,
-                  "binary tamper falls back to v2 (" + label + ")");
+            File.WriteAllBytes(file, original);
+            File.SetAttributes(file, attributes);
         }
-
-        string rootFile1 = Path.Combine(pageArea, gen1.Value + ".root");
-        byte[] goodRoot1 = File.ReadAllBytes(rootFile1);
-        // Flipped byte in root body
-        File.WriteAllBytes(rootFile1, [.. goodRoot1[..^1], (byte)(goodRoot1[^1] ^ 0xFF)]);
-        AssertFallback("flipped byte in binary root");
-        // Truncated root body with recomputed valid checksum
-        byte[] truncBody = goodRoot1[32..(goodRoot1.Length - 10)];
-        File.WriteAllBytes(rootFile1, [.. SHA256.HashData(truncBody), .. truncBody]);
-        AssertFallback("truncated binary root with matching checksum");
-        // Trailing garbage byte with recomputed valid checksum
-        byte[] extraBody = [.. goodRoot1[32..], 0x42];
-        File.WriteAllBytes(rootFile1, [.. SHA256.HashData(extraBody), .. extraBody]);
-        AssertFallback("trailing garbage in binary root");
-        // Wrong magic with recomputed valid checksum
-        byte[] badMagic = (byte[])goodRoot1[32..].Clone();
-        badMagic[4] = 0x7F;
-        File.WriteAllBytes(rootFile1, [.. SHA256.HashData(badMagic), .. badMagic]);
-        AssertFallback("bad magic in binary root");
-        Restore();
-
-        // Corrupt all leaves (truncated + garbage)
-        foreach (string leaf in Directory.EnumerateFiles(pageArea, "*.leaf")) File.WriteAllBytes(leaf, "FFPL\x03\x01\x00"u8.ToArray());
-        AssertFallback("corrupt binary leaves");
-        Restore();
-
-        // Corrupt all .dirs files
-        foreach (string dirs in Directory.EnumerateFiles(pageArea, "*.dirs")) File.WriteAllBytes(dirs, "FFPD\x03"u8.ToArray());
-        AssertFallback("corrupt .dirs sidecar");
-        Restore();
-
-        // Damaged leaf during sparse ChangeSet commit falls back cleanly to v2!
-        foreach (string leaf in Directory.EnumerateFiles(pageArea, "*.leaf")) File.WriteAllBytes(leaf, [0x00]);
-        var sparseFallbackStore = SnapshotStore.Open(storePath, new StoreOptions { UsePageIndex = true });
-        using (var b = sparseFallbackStore.BeginChanges("tamper-lane", gen1))
-        {
-            b.Write("d02/f010.md", "after-corrupt-leaf\n"u8);
-            var res = b.Commit();
-            Check(res.Published && Encoding.UTF8.GetString(
-                SnapshotStore.Open(storePath).OpenLogicalWorkspace("tamper-lane").ReadBytes("d02/f010.md").Data) == "after-corrupt-leaf\n",
-                "sparse ChangePlan falls back cleanly when binary leaves are corrupted");
-        }
-        Restore();
-
         Console.WriteLine("PASS PagedQueryChecks: logical queries, sparse ChangePlan, exact RootHash and binary v3 integrity");
     }
 }

@@ -49,7 +49,7 @@ public sealed partial class SnapshotStore
         internal bool Relocated(Guid id, string prior) => !replaced.Contains(id) &&
             (renamed.Contains(id) || unstable.Count != 0 && BelowMove(Path.GetDirectoryName(prior)));
 
-        internal int Read(string root, Guid rootId, DirectoryIndex index, ChangeJournal journal, UsnCursor since, CancellationToken ct,
+        internal int Read(string root, Guid rootId, DirectoryIndex index, JournalWindow journal, UsnCursor since, CancellationToken ct,
             StoreOptions options, RecycleProof? recycling, HashSet<Guid>? restored)
         {
             int records = journal.Read(since, (c, _) =>
@@ -148,7 +148,8 @@ public sealed partial class SnapshotStore
         UsnCursor? next = null;
         try
         {
-            using var journal = Options.OpenJournal(root);
+            using var journal = (reason == null && rootId is Guid idRoot && priorRoot == idRoot && priorCursor is UsnCursor start
+                ? JournalTracker?.TryOpen(root, idRoot, index, start, ct) : null) ?? new JournalWindow(Options.OpenJournal(root));
             next = journal.Cursor;
             if (reason == null && rootId.HasValue && previous != null && priorRoot == rootId && priorCursor is { } since && !index.Ambiguous)
             {
@@ -296,7 +297,7 @@ public sealed partial class SnapshotStore
             if (!index.Ambiguous && info.Id is Guid identity && old?.Entry.FileId != identity &&
                 index.Names.TryGetValue(identity, out var source)) prior = index.Items[source];
             var file = new PendingFile(path, info, policy, old, prior);
-            if (trust && info.Id is Guid key && !frontier.DirtyIds.Contains(key) && prior?.Entry.Kind == EntryKind.File &&
+            if (trust && info.Length < PayloadHash.Block && info.Id is Guid key && !frontier.DirtyIds.Contains(key) && prior?.Entry.Kind == EntryKind.File &&
                 prior.Entry.FileId == key && prior.Entry.Length == info.Length && prior.Entry.LastWriteUtcTicks == info.UtcTicks)
             {
                 reused++;
@@ -340,12 +341,12 @@ public sealed partial class SnapshotStore
                 : new FileStream(handle, FileAccess.Read, 1);
             if (file.Info.Id is Guid expected && Native.TryFileIdentity(input.SafeFileHandle) != expected)
                 throw new IOException("Source replaced during scan: " + file.Path);
-            // A single dirty file cannot use file-level parallelism. Overlap its two required reads.
+            // Single large edits use all payload lanes and can stage a verified immutable delta.
             // Structural edits are eligible only when the final batch has just one hash; never nest parallel batches.
             if (parallel != null && incremental && hashed == 1 && file.Info.Id.HasValue &&
-                file.Info.Length >= 8L * 1024 * 1024 && file.Info.Length <= Options.MaxLogicalBytes &&
+                file.Info.Length >= PayloadHash.Block && file.Info.Length <= Options.MaxLogicalBytes &&
                 parallel.TryPrepare(id, file, input, root, worker, ct) is { } result) return (result, null);
-            string digest = ReFS.HashFile(input, ct, out long bytes, HashBufferSize(file.Info.Length));
+            string digest = PayloadHash.Digest(input, ct, out long bytes);
             worker?.Hashed(start, bytes);
             if (bytes != file.Info.Length) throw new IOException("Source length changed during scan: " + file.Path);
             return (digest, OperatingSystem.IsWindows() ? null : File.GetUnixFileMode(input.SafeFileHandle));
@@ -387,7 +388,8 @@ public sealed partial class SnapshotStore
         void AddFile(PendingFile file, (string Digest, UnixFileMode? Mode) result)
         {
             var (path, info, policy, old, prior) = file;
-            if (prior?.Entry.Sha256 != result.Digest) prior = old?.Entry.Sha256 == result.Digest ? old : null;
+            if (prior?.Entry.Length != info.Length || prior.Entry.Sha256 != result.Digest)
+                prior = old?.Entry.Length == info.Length && old.Entry.Sha256 == result.Digest ? old : null;
             var entry = new TreeEntry(path, EntryKind.File, info.Length, info.UtcTicks, info.Id, result.Digest, Mode: result.Mode)
                 { SnapshotOnly = policy == EntryPolicy.SnapshotOnly };
             var item = new Item(entry, prior?.Owner ?? id, info.Attributes, policy)

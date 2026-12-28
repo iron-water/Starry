@@ -1,14 +1,9 @@
-using System.IO.Compression;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
-using System.Text.Json.Nodes;
 using FuFuReFS;
 using FuFuReFS.Store;
 
 /// <summary>Regressions for <see cref="FileBlameOptions.FollowRenames"/>: verifies explicit LogicalId rename
 /// tracking, merge with rename, strict refusal to infer renames from content hashes, and honest HistoryBoundary
-/// termination on legacy path-derived entries and truncated history.</summary>
+/// termination on truncated history. Damaged logical identities are rejected.</summary>
 internal static class BlameRenameChecks
 {
     private static void Check(bool ok, string label)
@@ -23,7 +18,7 @@ internal static class BlameRenameChecks
         LinearAndChainedRenames(Path.Combine(root, "linear"));
         NoHashGuessingOnCopyAndRecreate(Path.Combine(root, "no-guess"));
         MergeAcrossRename(Path.Combine(root, "merge"));
-        LegacyPathDerivedBoundary(Path.Combine(root, "legacy"));
+        MissingIdentityRejected(Path.Combine(root, "identity"));
         TruncatedHistoryBoundary(Path.Combine(root, "truncated"));
     }
 
@@ -178,48 +173,22 @@ internal static class BlameRenameChecks
             "FollowRenames attributes lines across a merge where one branch renamed the file");
     }
 
-    private static void LegacyPathDerivedBoundary(string root)
+    private static void MissingIdentityRejected(string root)
     {
         string seed = Directory.CreateDirectory(Path.Combine(root, "seed")).FullName;
-        File.WriteAllText(Path.Combine(seed, "legacy.txt"), "from-legacy\n");
-        string storeDir = Path.Combine(root, "store");
-        var store = SnapshotStore.Open(storeDir);
-        var g1 = store.Initialize("main", seed);
-
-        // Rewrite g1's manifest removing LogicalId (simulating an older v2 manifest whose identity is path-derived)
-        StripLogicalIds(storeDir, g1);
-        store = SnapshotStore.Open(storeDir);
-
-        // g2: create a new file while g1 contains legacy path-derived entries (cannot prove whether renamed from legacy!)
-        GenerationId g2;
-        using (var cs = store.BeginChanges("main", g1))
+        File.WriteAllText(Path.Combine(seed, "one.txt"), "line\n");
+        var store = SnapshotStore.Open(Path.Combine(root, "store"));
+        var id = store.Initialize("main", seed);
+        Guid identity = store.GetLogicalId(id, "one.txt")!.Value;
+        PageIntegrityChecks.RewriteLeaf(store, id, bytes =>
         {
-            cs.Write("brandnew.txt", "from-legacy\n"u8);
-            var r = cs.Commit();
-            Check(r.Published, "g2 over legacy g1 published");
-            g2 = r.Head;
-        }
-        var blameNew = store.GetFileBlame(g2, "brandnew.txt", new() { FollowRenames = true });
-        Check(blameNew.Status == BlameStatus.Ok && !blameNew.Complete &&
-            blameNew.Lines.All(l => l.Origin == BlameOrigin.HistoryBoundary && l.Generation == g2),
-            "FollowRenames stops with HistoryBoundary when parent has legacy path-derived entries");
-
-        // Also check Move of legacy entry: ChangePlan assigns legacy path-derived GUID as LogicalId;
-        // parent still lacks explicit LogicalId -> stops honestly at HistoryBoundary!
-        GenerationId g3;
-        using (var cs = store.BeginChanges("main", g2))
-        {
-            cs.Move("legacy.txt", "moved-legacy.txt");
-            var r = cs.Commit();
-            Check(r.Published, "g3 move of legacy entry published");
-            g3 = r.Head;
-        }
-        var blameMoved = store.GetFileBlame(g3, "moved-legacy.txt", new() { FollowRenames = true });
-        Check(blameMoved.Status == BlameStatus.Ok && !blameMoved.Complete &&
-            blameMoved.Lines.All(l => l.Origin == BlameOrigin.HistoryBoundary),
-            "FollowRenames stops with HistoryBoundary on path-derived legacy identity");
+            int offset = bytes.AsSpan().IndexOf(identity.ToByteArray());
+            if (offset < 0) throw new InvalidOperationException("Missing stored identity.");
+            bytes.AsSpan(offset, 16).Clear();
+        });
+        try { SnapshotStore.Open(store.Root).Manifest(id); throw new Exception("Missing identity accepted"); }
+        catch (InvalidDataException) { Check(true, "v3 rejects a missing logical identity before tracing renames"); }
     }
-
     private static void TruncatedHistoryBoundary(string root)
     {
         string seed = Directory.CreateDirectory(Path.Combine(root, "seed")).FullName;
@@ -242,33 +211,5 @@ internal static class BlameRenameChecks
         Check(blame.Status == BlameStatus.Ok && !blame.Complete && blame.Stop == HistoryStop.Truncated &&
             blame.Lines.All(l => l.Origin == BlameOrigin.HistoryBoundary && l.Generation == g3),
             "FollowRenames respects HistoryTruncated boundary honestly");
-    }
-
-    private static void StripLogicalIds(string storeDir, GenerationId id)
-    {
-        string manifestPath = Path.Combine(storeDir, "generations", id.Value, "manifest.bin");
-        byte[] raw = File.ReadAllBytes(manifestPath);
-        byte[] header = raw[..6];
-        string json;
-        using (var input = new MemoryStream(raw, 38, raw.Length - 38))
-        using (var brotli = new BrotliStream(input, CompressionMode.Decompress))
-        using (var reader = new StreamReader(brotli, Encoding.UTF8))
-            json = reader.ReadToEnd();
-        var node = JsonNode.Parse(json)!.AsObject();
-        foreach (var item in node["Updates"]!.AsArray())
-            item!.AsObject().Remove("LogicalId");
-        using var body = new MemoryStream();
-        using (var brotli = new BrotliStream(body, CompressionLevel.Fastest, leaveOpen: true))
-            brotli.Write(Encoding.UTF8.GetBytes(node.ToJsonString()));
-        byte[] compressed = body.ToArray();
-        byte[] digest = SHA256.HashData(compressed);
-        File.SetAttributes(manifestPath, FileAttributes.Normal);
-        using (var outFile = new FileStream(manifestPath, FileMode.Create, FileAccess.Write, FileShare.None))
-        {
-            outFile.Write(header);
-            outFile.Write(digest);
-            outFile.Write(compressed);
-        }
-        File.SetAttributes(manifestPath, FileAttributes.ReadOnly);
     }
 }

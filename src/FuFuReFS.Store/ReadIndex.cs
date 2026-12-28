@@ -3,7 +3,7 @@ namespace FuFuReFS.Store;
 public sealed partial class SnapshotStore
 {
     // One slot per store. A reader retains the entire immutable view even if another generation replaces it.
-    // A seed from Initialize can skip decoding, but still needs the first index and namespace validation.
+    // Cache reuse always verifies the stored page digests, including across history cuts.
     private readonly record struct ManifestStamp(GenerationId Id, byte[] Digest);
     private sealed record ReadView(ManifestStamp[] Chain, Revision? Tip, ReadState? State = null);
     // A transaction shares the verified flat base, never a mutable workspace. Keep a single cumulative
@@ -94,15 +94,13 @@ public sealed partial class SnapshotStore
     private bool Matches(ManifestStamp[] chain, CancellationToken ct)
     {
         using var meter = Measure(StorePhase.ValidateReadIndex);
-        foreach (var stamp in chain)
-        {
-            ct.ThrowIfCancellationRequested();
-            string path = ManifestPath(stamp.Id);
-            ReFS.NoLinks(path);
-            using var file = File.OpenRead(path);
-            var actual = VerifyManifest(file, false, out _);
-            if (!actual.AsSpan().SequenceEqual(stamp.Digest)) return false;
-        }
+        ct.ThrowIfCancellationRequested();
+        var root = ReadLocalRoot(chain[0].Id);
+        if (!root.Chain[0].Digest.AsSpan().SequenceEqual(chain[0].Digest)) return false;
+        // The tip commits to every ancestor digest and every effective leaf. Superseded leaves
+        // are irrelevant to the cached tree, just as they are for a cold full scan.
+        VerifyAncestors(root, ct);
+        VerifyPageBytes(root, ct);
         return true;
     }
 
@@ -115,23 +113,18 @@ public sealed partial class SnapshotStore
     private ReadState LoadSnapshot(GenerationId id, List<ManifestStamp>? chain, CancellationToken ct)
     {
         using var meter = Measure(StorePhase.LoadIndex);
-        var tip = ReadManifest(id, false, out _, chain);
-        if (tip.StorageParent != null || tip.Fork != null || tip.Removed.Length != 0)
-            return RememberIndex(ReplayIndex(tip, chain), tip, chain, sharedWithWriter: false);
-
-        // Full manifests already contain all their names. A logical reader needs no mutable sibling
-        // sets, USN identity map or undo state. TreeManifest still validates the complete namespace.
-        var entries = new TreeEntry[tip.Updates.Length];
-        var items = new Dictionary<string, Item>(entries.Length, ReFS.PathComparer);
-        for (int i = 0; i < entries.Length; i++)
+        var root = ReadRoot(id, ct);
+        chain?.AddRange(root.Chain);
+        using var scan = new PageReader(this);
+        _ = ReadDirHashes(root, scan);
+        // Size allocations by verified rows. A forged fence count must not force a large allocation.
+        var items = new Dictionary<string, Item>(ReFS.PathComparer);
+        var tip = ReadRows(root, scan, true, item =>
         {
-            ct.ThrowIfCancellationRequested();
-            var item = tip.Updates[i];
-            ValidateItem(item);
             if (!items.TryAdd(item.Path, item)) throw new InvalidDataException("Duplicate stored path: " + item.Path);
-            entries[i] = item.Entry;
-        }
-        var tree = new TreeManifest(entries, true, deferTreeHash: true);
+        }, ct);
+        var tree = new TreeManifest(items.Values.Select(item => item.Entry).ToArray(), true, deferTreeHash: true);
+        ValidateTotals(root, tree);
         return RememberIndex(items, tree, tip, chain, sharedWithWriter: false);
     }
 

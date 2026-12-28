@@ -8,10 +8,10 @@ using FuFuReFS.Store;
 
 namespace ReadSidecar;
 
-/// <summary>Matches the public SnapshotStore.ExportJsonLines row shape (same record as benchmarks/DirectoryPages).</summary>
-sealed record Row(TreeEntry Entry, GenerationId? Owner, FileAttributes Attributes, EntryPolicy Policy, string? OwnerPath);
+/// <summary>Store v3 ExportJsonLines row. Physical FileId is omitted by the sidecar; LogicalId is retained.</summary>
+sealed record Row(TreeEntry Entry, GenerationId? Owner, FileAttributes Attributes, EntryPolicy Policy, string? OwnerPath, Guid LogicalId);
 
-/// <summary>A disposable index that cannot be trusted. The reader falls back to v2 and discards the file.</summary>
+/// <summary>A disposable index that cannot be trusted. The reader falls back to Store v3 and discards the file.</summary>
 sealed class SidecarRejectedException(string status) : Exception(status)
 {
     public string Status { get; } = status;
@@ -28,16 +28,16 @@ sealed class SidecarRejectedException(string status) : Exception(status)
 static class Fmt
 {
     public const string Magic = "FFSIDE";
-    public const byte Version = 1;
+    public const byte Version = 2;
     public const int DigestSize = 32;
     public const int RootPrefix = DigestSize + 4;
-    public static readonly byte[] ManifestMagic = "FFGEN\x02"u8.ToArray();
+    public static ReadOnlySpan<byte> ManifestMagic => "FFPG\x03"u8;
     private static readonly char[] InvalidNameChars = Path.GetInvalidFileNameChars();
 
     public static StringComparer Comparer => OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
     public static byte Platform => OperatingSystem.IsWindows() ? (byte)1 : (byte)0;
     public static byte CaseRule => OperatingSystem.IsWindows() ? (byte)1 : (byte)0;
-    public static string StoreFormat => "FuFuReFS.Store/2/" + (OperatingSystem.IsWindows() ? "Windows" : "Unix");
+    public static string StoreFormat => "FuFuReFS.Store/3/" + (OperatingSystem.IsWindows() ? "Windows" : "Unix");
 
     /// <summary>GenerationId.Key is internal; keep the same shape and reject anything else before using it as a path.</summary>
     public static bool IsGenerationId(string? value) =>
@@ -301,15 +301,8 @@ sealed class SidecarIndex : IDisposable
     {
         for (int i = 0; i < chain.Length; i++)
         {
-            string manifest = Path.Combine(storeRoot, "generations", chain[i], "manifest.bin");
-            if (!File.Exists(manifest)) throw new SidecarRejectedException("chain_missing");
-            Fmt.NoLinks(manifest);
-            using var stream = new FileStream(manifest, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1, FileOptions.SequentialScan);
-            byte[] header = new byte[6];
-            try { stream.ReadExactly(header); }
-            catch (EndOfStreamException) { throw new SidecarRejectedException("chain_header"); }
-            if (!header.AsSpan().SequenceEqual(Fmt.ManifestMagic)) throw new SidecarRejectedException("chain_header");
-            if (!SHA256.HashData(stream).AsSpan().SequenceEqual(digests[i])) throw new SidecarRejectedException("chain_mismatch");
+            byte[] actual = StoreSidecar.ManifestDigest(storeRoot, new GenerationId(chain[i]));
+            if (!actual.AsSpan().SequenceEqual(digests[i])) throw new SidecarRejectedException("chain_mismatch");
         }
     }
 
@@ -413,6 +406,7 @@ sealed class SidecarIndex : IDisposable
         using var s = new MemoryStream(bytes, false);
         int count = Fmt.ReadInt(s);
         var rows = new Row[count];
+        Span<byte> logicalId = stackalloc byte[16];
         string? previous = null;
         for (int i = 0; i < count; i++)
         {
@@ -448,8 +442,11 @@ sealed class SidecarIndex : IDisposable
             string relative = parent.Length == 0 ? name : parent + Path.DirectorySeparatorChar + name;
             var entry = new TreeEntry(relative, kind, (long)length, (long)ticks, null, sha, link, internalAbsolute, mode)
             { SnapshotOnly = snapshotOnly };
+            s.ReadExactly(logicalId);
+            var identity = new Guid(logicalId);
+            if (identity == Guid.Empty) throw new SidecarRejectedException("malformed");
             rows[i] = new(entry, owner == 0 ? null : new GenerationId(owners[owner - 1]),
-                (FileAttributes)(uint)attributes, (EntryPolicy)policyValue, ownerPath);
+                (FileAttributes)(uint)attributes, (EntryPolicy)policyValue, ownerPath, identity);
         }
         if (s.Position != bytes.Length) throw new SidecarRejectedException("malformed");
         return rows;
@@ -470,7 +467,7 @@ sealed record Forge(string? PolicyVersion = null, byte? CaseRule = null, byte? P
 
 sealed record SidecarBuild(string Path, long Bytes, long RootBytes, int Pages, int Entries, double EncodeMs, double WriteMs);
 
-/// <summary>Writes a sidecar from rows that v2 already validated. The temp file is renamed atomically.</summary>
+/// <summary>Writes a sidecar from rows that Store v3 already validated. The temp file is renamed atomically.</summary>
 static class SidecarBuilder
 {
     public static SidecarBuild Build(string sidecarDir, string storeFormat, string policyVersion, GenerationId generation,
@@ -565,6 +562,7 @@ static class SidecarBuilder
             if (row.OwnerPath is { } ownerPath) { Fmt.Int(s, 1); Fmt.Str(s, ownerPath); } else Fmt.Int(s, 0);
             Fmt.UInt(s, (uint)row.Attributes);
             Fmt.Int(s, (int)row.Policy);
+            s.Write(row.LogicalId.ToByteArray());
         }
         return s.ToArray();
     }
@@ -601,10 +599,10 @@ static class SidecarBuilder
     }
 }
 
-/// <summary>Bridge between the v2 store's public read APIs and the sidecar format.</summary>
+/// <summary>Bridge between the Store v3 public read APIs and the sidecar format.</summary>
 static class StoreSidecar
 {
-    /// <summary>Storage chain with the same (id, SHA-256) proof the store keeps for its own read cache.</summary>
+    /// <summary>Bind the entire manifest of each storage ancestor, not just its trailing root.</summary>
     public static (string Id, byte[] Digest)[] Chain(SnapshotStore store, GenerationId id)
     {
         var chain = new List<(string, byte[])>();
@@ -623,11 +621,25 @@ static class StoreSidecar
     public static byte[] ManifestDigest(string storeRoot, GenerationId id)
     {
         string manifest = Path.Combine(storeRoot, "generations", id.Value, "manifest.bin");
+        if (!File.Exists(manifest)) throw new SidecarRejectedException("chain_missing");
         Fmt.NoLinks(manifest);
-        using var stream = new FileStream(manifest, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1, FileOptions.SequentialScan);
-        byte[] header = new byte[6];
+        using var stream = new FileStream(manifest, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1);
+        // FFPG3 | int32LE root size | SHA256(root) | local leaves | directory hashes | root.
+        // A root-only check would miss a changed leaf where the sidecar bypasses Store page reads.
+        Span<byte> header = stackalloc byte[5 + 4 + Fmt.DigestSize];
+        if (stream.Length < header.Length) throw new SidecarRejectedException("chain_header");
         stream.ReadExactly(header);
-        if (!header.AsSpan().SequenceEqual(Fmt.ManifestMagic)) throw new InvalidDataException("Invalid checkpoint manifest header.");
+        if (!header[..5].SequenceEqual(Fmt.ManifestMagic)) throw new SidecarRejectedException("chain_header");
+        int size = BinaryPrimitives.ReadInt32LittleEndian(header[5..]);
+        if (size is < 16 or > 64 * 1024 * 1024 || size > stream.Length - header.Length)
+            throw new SidecarRejectedException("chain_header");
+        stream.Position = stream.Length - size;
+        Span<byte> generation = stackalloc byte[16];
+        stream.ReadExactly(generation);
+        stream.Position -= generation.Length;
+        if (new Guid(generation).ToString("N") != id.Value || !SHA256.HashData(stream).AsSpan().SequenceEqual(header[9..]))
+            throw new SidecarRejectedException("chain_mismatch");
+        stream.Position = 0;
         return SHA256.HashData(stream);
     }
 
@@ -635,10 +647,13 @@ static class StoreSidecar
     {
         string marker = Path.Combine(storeRoot, "format");
         Fmt.NoLinks(marker);
-        // Write(marker, format) stores a JSON string; the format itself never needs escapes.
-        string text = File.ReadAllText(marker);
-        if (text.Length >= 2 && text[0] == '"' && text[^1] == '"') text = text[1..^1];
-        return text.Length > 0 ? text : throw new SidecarRejectedException("store_format");
+        // Bind to the exact JSON marker emitted by the v3 writer, without a BOM.
+        byte[] expected = JsonSerializer.SerializeToUtf8Bytes(Fmt.StoreFormat);
+        using var file = File.OpenRead(marker);
+        if (file.Length != expected.Length) throw new SidecarRejectedException("store_format");
+        Span<byte> bytes = stackalloc byte[expected.Length];
+        file.ReadExactly(bytes);
+        return bytes.SequenceEqual(expected) ? Fmt.StoreFormat : throw new SidecarRejectedException("store_format");
     }
 
     public static byte[] ExportJsonLines(SnapshotStore store, GenerationId id)

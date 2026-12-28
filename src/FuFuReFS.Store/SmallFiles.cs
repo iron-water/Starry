@@ -4,7 +4,7 @@ namespace FuFuReFS.Store;
 
 public sealed partial class SnapshotStore
 {
-    // Hints are never roots. The existing v2 Owner + OwnerPath are the only durable references.
+    // Hints are never roots. Owner + OwnerPath are the only durable references.
     // Collection may reclaim the hinted object between captures, even from another process.
     private const int SmallOwnerLimit = 4096;
     private readonly Dictionary<string, OwnerKey> smallOwners = new(StringComparer.Ordinal);
@@ -76,6 +76,11 @@ public sealed partial class SnapshotStore
                 string path = Path.Combine(root, ReFS.CheckedRelative(item.Path));
                 File.SetAttributes(path, FileAttributes.Normal);
                 File.Delete(path);
+                if (item.Entry.Length >= PayloadHash.Block)
+                {
+                    var table = PayloadHash.Table(Path.GetDirectoryName(root)!, item.Path);
+                    if (File.Exists(table)) ReFS.DeleteSingleEntry(table, false);
+                }
             }
             else if (!ValidSmall(Path.Combine(root, ReFS.CheckedRelative(item.Path)), item, stored: false))
                 throw new IOException("Duplicate file changed during checkpoint: " + item.Path);
@@ -105,7 +110,7 @@ public sealed partial class SnapshotStore
                 else
                 {
                     using var input = new FileStream(handle, FileAccess.Read, 1);
-                    digest = ReFS.HashFile(input, ct, out length);
+                    digest = PayloadHash.Digest(input, ct, out length);
                     if (length != item.Entry.Length) return false;
                 }
             }
@@ -114,7 +119,8 @@ public sealed partial class SnapshotStore
                 ReFS.NoLinks(path);
                 using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1);
                 if (file.Length != item.Entry.Length || stored && !File.GetAttributes(file.SafeFileHandle).HasFlag(FileAttributes.ReadOnly)) return false;
-                digest = ReFS.HashFile(file, ct, out _);
+                digest = PayloadHash.Digest(file, ct, out long length);
+                if (length != item.Entry.Length) return false;
             }
             if (meter != null) lock (meter) meter.Hashed(start, item.Entry.Length);
             return digest == item.Entry.Sha256;

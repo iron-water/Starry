@@ -15,8 +15,10 @@
     -->
     <FuFuReFSSourceRoot Condition="'$(FuFuReFSSourceRoot)' == ''">$(MSBuildThisFileDirectory)..\..\src</FuFuReFSSourceRoot>
     <DefineConstants Condition="Exists('$(FuFuReFSSourceRoot)/FuFuReFS.Store/StreamingMerge.cs')">$(DefineConstants);STREAM_MERGE</DefineConstants>
+    <DefineConstants Condition="Exists('$(FuFuReFSSourceRoot)/FuFuReFS.Store/PayloadHash.cs')">$(DefineConstants);STORE_V3</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../StoreVerification.cs" Condition="Exists('$(FuFuReFSSourceRoot)/FuFuReFS.Store/PayloadHash.cs')" />
     <ProjectReference Include="$(FuFuReFSSourceRoot)\FuFuReFS.Store\FuFuReFS.Store.csproj" />
   </ItemGroup>
 </Project>

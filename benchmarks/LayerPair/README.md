@@ -43,6 +43,8 @@ python -B benchmarks/LayerPair/parity.py "$results/2026-12-15-next/delivery" "$r
 
 本机运行使用 `layerfs` 主仓 `e581188f7756ead42b17369b010eaa0e7478a91a` 的 `layerfs-project` Rust 例程 `benchmark_init`。三个输入分别使用全新数据库。FuFuReFS 对每组启动一个新的 .NET 进程，`Open` 和 `Initialize` 分段计时。归档数据使用 .NET 8，当前项目以 .NET 11 为目标。`native.py` 为本轮生成与验证步骤的便携复现入口。它用 `quick_check` 检查密封库，再在独立副本上运行主仓的 `verify_namespace`。该工具检查全部路径和历史根，按 `stride64-size-log2-endpoints-v1` 抽样校验文件长度、内容和元数据。`init.csv` 中的 `layer_sampled_files` 是实际抽样文件数。树内每个文件的内容为 `SHAKE256(ASCII("fufu-layer-pair-v1:" + i))` 的前 1,024 或 8,192 字节。路径为 `tree/d{目录序号:04d}/f{文件序号:06d}.dat`，每目录 100 个，mtime 固定到 Unix 时间 1700000000。摘要按相对路径顺序，逐文件累加路径 UTF-8、换行和内容 SHA-256 的 32 字节，再取 SHA-256。
 
+Store v3 的 `TreeEntry.Sha256` 在文件 ≥ 1 MiB 时为固定块 Merkle 根。当前驱动在计时外从代内文件复算并核对该根，再读取整文件平坦 SHA-256 作为配对摘要输入；这也适用于只核对初始树 `before` 的大文件。跨实现的预期摘要、命令计划和 FR1 整文件 SHA-256 不变。
+
 工作区用例来自 `Ephemeral-AI-Lab/layerfs-benchmark` 的 `adfa4f4027644c7d336fa33dd5e5486ccd0560dd`。`fixtures.py` 引用其 `shared/src/generators.py` 和 6 个 `cases.py`。生成 8 棵树，共 41,005 个文件、387,233,753 字节。两端使用相同输入内容和相对路径。传输归档统一 mtime 为 0，Linux 端使用生成时的时间。校验包括每条相对路径、目录类型与文件全部字节，不比较平台元数据。用例树的 SHA-256 输入按相对路径字典序组成，目录为 `D 路径\n`，文件为 `F 路径\n` 紧跟原始 32 字节内容摘要。所有相对路径统一 `/` 分隔。工作区两端都验证主分支指针，另将修改分支的内容与独立预期摘要核对。FR1 使用相同文件的逐字节校验。
 
 `layer_host.py` 校验上游 runner 摘要，在专属临时目录的副本里调整 `run_workspace_one_shot` 和 `run_repeat_cycles`。它省去沙箱建立和机器迁移，改用 `workspace mount --host`，调用者为 `bench`，加 `--json` 适配本机版本。保留原四阶段计时，`run_store_call` 保持原样。导出验证和等待主机 daemon 空闲都在计时外。每项独占新建的 Store。上游默认使用 Docker，本地变体只适用于宿主对照。

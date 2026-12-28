@@ -27,7 +27,11 @@ internal static class ParityChecks
         var phases = store.TakeTimings();
         Check(first.ChangedPaths == 1 && (!native || (first.Incremental && first.HashedFiles == 1)) &&
             phases.Single(t => t.Phase == StorePhase.Scan).HashedBytes >= size &&
-            phases.Single(t => t.Phase == StorePhase.Save).HashedBytes == size, "both payloads hashed including tail");
+            (native && OperatingSystem.IsWindows()
+                ? phases.Single(t => t.Phase == StorePhase.Save).HashedBytes is 31 ||
+                  phases.Single(t => t.Phase == StorePhase.Save).HashedBytes == size + 31
+                : phases.Single(t => t.Phase == StorePhase.Save).HashedBytes == size),
+            "full work file and all 31 dirty tail bytes verified, plus the old owner when not cached");
         Verify(first.Id);
         using (var edit = File.OpenWrite(file)) edit.WriteByte(bytes[0]);
         var same = w.Checkpoint();

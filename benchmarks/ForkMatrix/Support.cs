@@ -297,8 +297,7 @@ internal static class Verifier
                     ",expected=" + expectedDirectories.ToString(CultureInfo.InvariantCulture));
             if (manifest.LinkCount != 0)
                 failures.Add("links=" + manifest.LinkCount.ToString(CultureInfo.InvariantCulture));
-            var disk = ReFS.CaptureManifest(root, true);
-            if (manifest.RootHash != disk.RootHash) failures.Add("manifestRootHash");
+            if (manifest.RootHash != StoreVerification.DiskRoot(root)) failures.Add("manifestRootHash");
         }
         catch (Exception exception)
         {
