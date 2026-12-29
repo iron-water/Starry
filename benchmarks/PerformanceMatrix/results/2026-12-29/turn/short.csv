@@ -1,0 +1,37 @@
+arm_id,side,arm_code,verification_scope,n,metric,min_ms,median_ms,max_ms,p95_ms,high_variance
+win_cold_a,win,a,full_workspace_x4+head_full（4 次 10000 文件逐字节 SHA-256 + 平坦摘要 D0；head 经 Manifest+VisitFilesBatch 10000 文件）,20,open_ms,1106.2116,1216.2332,1309.5239,1295.4524,0
+win_cold_a,win,a,full_workspace_x4+head_full（4 次 10000 文件逐字节 SHA-256 + 平坦摘要 D0；head 经 Manifest+VisitFilesBatch 10000 文件）,20,fr1_ms,2.4514,3.7401,5.0681,4.3365,1
+win_cold_a,win,a,full_workspace_x4+head_full（4 次 10000 文件逐字节 SHA-256 + 平坦摘要 D0；head 经 Manifest+VisitFilesBatch 10000 文件）,20,stat_ms,0.7993,1.3283,1.8536,1.7937,1
+win_cold_a,win,a,full_workspace_x4+head_full（4 次 10000 文件逐字节 SHA-256 + 平坦摘要 D0；head 经 Manifest+VisitFilesBatch 10000 文件）,20,list_ms,2.1607,3.2397,4.5675,4.3812,1
+win_cold_a,win,a,full_workspace_x4+head_full（4 次 10000 文件逐字节 SHA-256 + 平坦摘要 D0；head 经 Manifest+VisitFilesBatch 10000 文件）,20,edit_ms,1.0968,2.1486,2.9686,2.8928,1
+win_cold_a,win,a,full_workspace_x4+head_full（4 次 10000 文件逐字节 SHA-256 + 平坦摘要 D0；head 经 Manifest+VisitFilesBatch 10000 文件）,20,commit_ms,109.2558,142.6191,154.9990,151.8093,0
+win_cold_a,win,a,full_workspace_x4+head_full（4 次 10000 文件逐字节 SHA-256 + 平坦摘要 D0；head 经 Manifest+VisitFilesBatch 10000 文件）,20,close_ms,196.2327,242.6110,287.3263,279.0000,0
+win_cold_a,win,a,full_workspace_x4+head_full（4 次 10000 文件逐字节 SHA-256 + 平坦摘要 D0；head 经 Manifest+VisitFilesBatch 10000 文件）,20,cycle3_ms,1479.8618,1594.7215,1727.9025,1699.8668,0
+win_cold_a,win,a,full_workspace_x4+head_full（4 次 10000 文件逐字节 SHA-256 + 平坦摘要 D0；head 经 Manifest+VisitFilesBatch 10000 文件）,20,process_wall_ms,4888.2170,5548.7461,6058.0697,5959.5563,0
+win_clr_b,win,b,full_workspace_x4+head_full（4 次 10000 文件工作区扫描 + daemon List×101+ReadFiles×40 批 10000 文件 head 全量）,20,open_ms,39.5189,50.9375,61.3250,60.6850,0
+win_clr_b,win,b,full_workspace_x4+head_full（4 次 10000 文件工作区扫描 + daemon List×101+ReadFiles×40 批 10000 文件 head 全量）,20,fr1_ms,0.9266,1.3559,1.8517,1.7331,0
+win_clr_b,win,b,full_workspace_x4+head_full（4 次 10000 文件工作区扫描 + daemon List×101+ReadFiles×40 批 10000 文件 head 全量）,20,stat_ms,1.2932,1.5697,2.3803,2.1134,0
+win_clr_b,win,b,full_workspace_x4+head_full（4 次 10000 文件工作区扫描 + daemon List×101+ReadFiles×40 批 10000 文件 head 全量）,20,list_ms,0.8981,1.2210,1.7104,1.6429,0
+win_clr_b,win,b,full_workspace_x4+head_full（4 次 10000 文件工作区扫描 + daemon List×101+ReadFiles×40 批 10000 文件 head 全量）,20,edit_ms,1.2047,1.9393,3.5946,2.9486,1
+win_clr_b,win,b,full_workspace_x4+head_full（4 次 10000 文件工作区扫描 + daemon List×101+ReadFiles×40 批 10000 文件 head 全量）,20,commit_ms,14.2240,21.9547,31.5166,28.1872,1
+win_clr_b,win,b,full_workspace_x4+head_full（4 次 10000 文件工作区扫描 + daemon List×101+ReadFiles×40 批 10000 文件 head 全量）,20,close_ms,22.5011,28.3526,43.0535,40.2975,0
+win_clr_b,win,b,full_workspace_x4+head_full（4 次 10000 文件工作区扫描 + daemon List×101+ReadFiles×40 批 10000 文件 head 全量）,20,cycle3_ms,85.8076,103.1510,122.2489,115.4707,0
+win_clr_b,win,b,full_workspace_x4+head_full（4 次 10000 文件工作区扫描 + daemon List×101+ReadFiles×40 批 10000 文件 head 全量）,20,process_wall_ms,3969.9463,4325.9727,4670.4849,4659.6158,0
+win_aot,win,n,full_workspace_x4+head_full（同 B）,20,open_ms,14.6579,19.4817,28.8288,25.5723,0
+win_aot,win,n,full_workspace_x4+head_full（同 B）,20,fr1_ms,0.7227,1.2677,9.9304,1.8379,1
+win_aot,win,n,full_workspace_x4+head_full（同 B）,20,stat_ms,0.3562,0.6052,1.1117,1.0185,1
+win_aot,win,n,full_workspace_x4+head_full（同 B）,20,list_ms,0.4089,0.6605,1.0628,0.9833,1
+win_aot,win,n,full_workspace_x4+head_full（同 B）,20,edit_ms,0.8730,1.0917,2.2909,2.1830,1
+win_aot,win,n,full_workspace_x4+head_full（同 B）,20,commit_ms,12.1938,16.1154,27.2600,22.3003,1
+win_aot,win,n,full_workspace_x4+head_full（同 B）,20,close_ms,21.8714,26.2534,42.3765,40.1189,0
+win_aot,win,n,full_workspace_x4+head_full（同 B）,20,cycle3_ms,53.6012,64.9055,79.7369,76.3913,0
+win_aot,win,n,full_workspace_x4+head_full（同 B）,20,process_wall_ms,3252.9279,3960.1627,4466.2968,4379.5791,0
+lf_fuse,lf,layerfs-fuse,full_workspace_x4+head_full（4 次 FUSE 挂载点 10000 文件逐字节 SHA + 平坦摘要；head 经 `project export <proj> <dir> --branch main` + 全量扫描 == D0）,20,open_ms,53.9233,63.7041,72.1241,70.0864,0
+lf_fuse,lf,layerfs-fuse,full_workspace_x4+head_full（4 次 FUSE 挂载点 10000 文件逐字节 SHA + 平坦摘要；head 经 `project export <proj> <dir> --branch main` + 全量扫描 == D0）,20,fr1_ms,0.2142,0.3171,0.6780,0.5724,1
+lf_fuse,lf,layerfs-fuse,full_workspace_x4+head_full（4 次 FUSE 挂载点 10000 文件逐字节 SHA + 平坦摘要；head 经 `project export <proj> <dir> --branch main` + 全量扫描 == D0）,20,stat_ms,0.0073,0.0088,0.0149,0.0142,1
+lf_fuse,lf,layerfs-fuse,full_workspace_x4+head_full（4 次 FUSE 挂载点 10000 文件逐字节 SHA + 平坦摘要；head 经 `project export <proj> <dir> --branch main` + 全量扫描 == D0）,20,list_ms,5.8247,7.0291,8.2305,8.0375,0
+lf_fuse,lf,layerfs-fuse,full_workspace_x4+head_full（4 次 FUSE 挂载点 10000 文件逐字节 SHA + 平坦摘要；head 经 `project export <proj> <dir> --branch main` + 全量扫描 == D0）,20,edit_ms,3.7543,4.4765,5.5017,5.3317,0
+lf_fuse,lf,layerfs-fuse,full_workspace_x4+head_full（4 次 FUSE 挂载点 10000 文件逐字节 SHA + 平坦摘要；head 经 `project export <proj> <dir> --branch main` + 全量扫描 == D0）,20,commit_ms,22.9896,25.5433,34.6553,30.7071,0
+lf_fuse,lf,layerfs-fuse,full_workspace_x4+head_full（4 次 FUSE 挂载点 10000 文件逐字节 SHA + 平坦摘要；head 经 `project export <proj> <dir> --branch main` + 全量扫描 == D0）,20,close_ms,48.3333,52.4433,5034.4488,54.4296,1
+lf_fuse,lf,layerfs-fuse,full_workspace_x4+head_full（4 次 FUSE 挂载点 10000 文件逐字节 SHA + 平坦摘要；head 经 `project export <proj> <dir> --branch main` + 全量扫描 == D0）,20,cycle3_ms,130.3324,142.6023,5123.4635,151.5780,1
+lf_fuse,lf,layerfs-fuse,full_workspace_x4+head_full（4 次 FUSE 挂载点 10000 文件逐字节 SHA + 平坦摘要；head 经 `project export <proj> <dir> --branch main` + 全量扫描 == D0）,20,process_wall_ms,7424.8890,7817.2957,13420.4248,7959.5985,0

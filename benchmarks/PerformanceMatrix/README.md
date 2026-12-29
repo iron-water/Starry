@@ -1,5 +1,9 @@
 # 性能参考矩阵
 
+[2026-12-29 · ReFS、WSL2 与 LayerFS 综合对照](results/2026-12-29/) · [上游 130 行成绩](results/2026-12-29/upstream/cases.csv) · [分项对比](results/2026-12-29/pair/items.csv) · [并发与重试](results/2026-12-29/turn/concurrent.csv) · [离线复算](results/2026-12-29/summarize.py)
+
+## 2026-12-16 参考数据
+
 [2026-12-16 完整 CSV 目录](results/2026-12-16/) · [按场景查询](results/2026-12-16/cases.csv) · [分段统计](results/2026-12-16/stats.csv) · [双端三轮中位数](results/2026-12-16/layer/medians.csv) · [额外双端工作区](results/2026-12-16/extended.csv) · [额外双端导入](results/2026-12-16/imports.csv)
 
 以下是该机器上的参考值，不是硬件下限或发布保证。Windows 11 10.0.26300，Core Ultra 7 255HX，20 逻辑核，约 32 GiB 内存，.NET SDK 11.0.101、Runtime 11.0.1、Release。主卷 ReFS 3.14 Dev Drive，4 KiB 簇，USN 512 MiB。临时目录 NTFS 单列。未清系统文件缓存，未关闭系统防护；冷建指全新实体输出，重开指新 Store 实例。未隔离其他桌面负载，不要从小样本估计稳定长尾。总 CPU 为进程累计时间，峰值为整个进程 PeakWorkingSet64，并非实际磁盘占用或某个阶段的内存。体积除明确说明外均为逻辑字节。

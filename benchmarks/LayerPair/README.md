@@ -1,5 +1,7 @@
 # 对照 LayerFS 的原生导入与工作区基准
 
+[2026-12-29 · LayerFS 2.0.1 主线与 Store v3 对照](../PerformanceMatrix/results/2026-12-29/) · [三轮配对](../PerformanceMatrix/results/2026-12-29/pair/paired.csv) · [导入](../PerformanceMatrix/results/2026-12-29/pair/imports.csv) · [免挂载公共操作](../PerformanceMatrix/results/2026-12-29/pair/logical.csv)
+
 历史基线　[27 个用例](results/2026-12-14/paired.csv) · [导入](results/2026-12-14/init.csv) · [W2 逐周期](results/2026-12-14/cycles.csv) · [校验](results/2026-12-14/checks.csv) · [被测代码摘要](results/2026-12-14/sources.csv)
 
 [冷分叉和大文件回读](results/2026-12-15-next/README.md) · [轮换、并行校验和新一轮对照](results/2026-12-15-parity/README.md)
