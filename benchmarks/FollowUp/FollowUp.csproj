@@ -10,15 +10,15 @@
     <!--
       Default to this worktree's src directory. Override to compare another checkout,
       for example the e31ecff baseline:
-        dotnet build FollowUp.csproj -c Release -p:FuFuReFSSourceRoot=C:\checkouts\FuFuReFS-e31ecff\src
-      The value must be the src directory that contains FuFuReFS.Store.
+        dotnet build FollowUp.csproj -c Release -p:StarrySourceRoot=C:\checkouts\Starry-e31ecff\src
+      The value must be the src directory that contains Starry.Store.
     -->
-    <FuFuReFSSourceRoot Condition="'$(FuFuReFSSourceRoot)' == ''">$(MSBuildThisFileDirectory)..\..\src</FuFuReFSSourceRoot>
-    <DefineConstants Condition="Exists('$(FuFuReFSSourceRoot)/FuFuReFS.Store/StreamingMerge.cs')">$(DefineConstants);STREAM_MERGE</DefineConstants>
-    <DefineConstants Condition="Exists('$(FuFuReFSSourceRoot)/FuFuReFS.Store/PayloadHash.cs')">$(DefineConstants);STORE_V3</DefineConstants>
+    <StarrySourceRoot Condition="'$(StarrySourceRoot)' == ''">$(MSBuildThisFileDirectory)..\..\src</StarrySourceRoot>
+    <DefineConstants Condition="Exists('$(StarrySourceRoot)/Starry.Store/StreamingMerge.cs')">$(DefineConstants);STREAM_MERGE</DefineConstants>
+    <DefineConstants Condition="Exists('$(StarrySourceRoot)/Starry.Store/PayloadHash.cs')">$(DefineConstants);STORE_V3</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../StoreVerification.cs" Condition="Exists('$(FuFuReFSSourceRoot)/FuFuReFS.Store/PayloadHash.cs')" />
-    <ProjectReference Include="$(FuFuReFSSourceRoot)\FuFuReFS.Store\FuFuReFS.Store.csproj" />
+    <Compile Include="../StoreVerification.cs" Condition="Exists('$(StarrySourceRoot)/Starry.Store/PayloadHash.cs')" />
+    <ProjectReference Include="$(StarrySourceRoot)\Starry.Store\Starry.Store.csproj" />
   </ItemGroup>
 </Project>

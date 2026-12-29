@@ -1,6 +1,6 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
-using FuFuReFS;
+using Starry;
 using Microsoft.Win32.SafeHandles;
 
 // Diagnostic only. Never creates or resizes a journal. Only print records matching our test file ID.
@@ -8,7 +8,7 @@ internal static class RefsChecks
 {
     public static void Run(string drive)
     {
-        if (drive != Path.GetPathRoot(drive) || !ReFS.Probe(drive).SupportsBlockCloning)
+        if (drive != Path.GetPathRoot(drive) || !Trees.Probe(drive).SupportsBlockCloning)
             throw new ArgumentException("Supply a mounted ReFS drive root.");
         var root = Directory.CreateDirectory(Path.Combine(drive, "ff-check-" + Guid.NewGuid().ToString("N")));
         try
@@ -17,13 +17,13 @@ internal static class RefsChecks
             string dst = Path.Combine(root.FullName, "dst");
             string original = Path.Combine(src, "same"), copy = Path.Combine(dst, "same");
             File.WriteAllText(original, "AAA");
-            ReFS.CloneDirectory(src, dst);
+            Trees.CloneDirectory(src, dst);
             File.WriteAllText(copy, "BBB");
             File.SetLastWriteTimeUtc(copy, File.GetLastWriteTimeUtc(original));
-            var sync = ReFS.SyncDirectory(src, dst);
+            var sync = Trees.SyncDirectory(src, dst);
             Console.WriteLine($"same length + mtime: unchanged={sync.UnchangedFiles}, source={File.ReadAllText(original)}, destination={File.ReadAllText(copy)}");
             File.SetAttributes(copy, FileAttributes.ReadOnly);
-            ReFS.DeleteDirectory(dst);
+            Trees.DeleteDirectory(dst);
             Console.WriteLine($"deleted read-only tree: {!Directory.Exists(dst)}");
 
             string target = root.CreateSubdirectory("target").FullName;
@@ -71,7 +71,7 @@ internal static class RefsChecks
                 Console.WriteLine($"  V3 matches in first 64 KiB: {matches}");
             }
         }
-        finally { ReFS.DeleteDirectory(root.FullName); }
+        finally { Trees.DeleteDirectory(root.FullName); }
     }
 
     private static Guid Id(string path)

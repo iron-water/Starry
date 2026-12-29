@@ -1,8 +1,8 @@
 using System.IO.MemoryMappedFiles;
 using System.Security.Cryptography;
 using System.Text;
-using FuFuReFS;
-using FuFuReFS.Store;
+using Starry;
+using Starry.Store;
 
 // Project the public JSONL export onto the namespace and physical content locator.
 // This rename prototype does not model the Store's logical identity history.

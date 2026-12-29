@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace FuFuReFS.Store.Checks;
+namespace Starry.Store.Checks;
 
 /// <summary>Concurrent publication on one branch (CAS exclusivity) alternating with one branch per worker.</summary>
 internal static class PublishChecks

@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace FuFuReFS.Store.Checks;
+namespace Starry.Store.Checks;
 
 /// <summary>Child publisher for the crash command: initialize once, then publish rounds until the parent kills it.</summary>
 internal static class CrashChild

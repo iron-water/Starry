@@ -94,7 +94,7 @@ def _workspaces(source, signatures, totals, phases):
         where = f'{source / "paired.csv"} {key}'
         layer, fufu = _pair(row, 'total', where)
         totals[(*key, 'total')] = layer, fufu
-        winner = 'tie' if layer == fufu else 'LayerFS' if layer < fufu else 'FuFuReFS'
+        winner = 'tie' if layer == fufu else 'LayerFS' if layer < fufu else 'Starry'
         stored_ratio = round(float(fufu) / float(layer), 6)  # Match summarize.py's float rounding.
         if _ms(row, 'fufu_over_layer', where) != stored_ratio or row['faster'] != winner:
             raise ValueError(f'{where}: fufu_over_layer or faster disagrees with totals')

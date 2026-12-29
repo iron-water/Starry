@@ -2,7 +2,7 @@
 
 针对 [后续调优规划](../../docs/design/performance-next.md) E 项第一点：在真实 Store 上生成一份**可丢弃的只读辅助索引**，比较新进程首读、目录分页、点查、同进程重复读及构建成本的摊销次数。索引只用于实验；拒绝、回退、重建由独立校验用例观察，计时用例遇到校验失败直接退出。热点小文件 Pack 另见 [SmallFilePack](../SmallFilePack/README.md)。
 
-**当前脚手架面向 Store v3。** 基准模式和输出列为 `v3`、`v3_*`，`env.json` 同时记录 `store_format` 和 `sidecar_version`。下方 2026-12-15 的归档数据、状态表和结论来自 Store v2，不能当作 v3 结果。
+**当前脚手架面向 Store v3。** 基准模式和输出列为 `v3`、`v3_*`，`env.json` 同时记录 `store_format` 和 `sidecar_version`。下方 2026-12-15 的归档数据、状态表和结论来自 Store v2（改名前的 FuFuReFS 0.2 时代，`results/` 保留旧名与旧快照），不能当作 v3 结果。
 
 ## 复现
 
@@ -16,7 +16,7 @@ dotnet artifacts/next06/readsidecar/bin/ReadSidecar/release/ReadSidecar.dll run 
 
 ## 历史 v2 复现说明
 
-以下是当时的命令，须使用归档时的 `benchmarks/ReadSidecar` 源码和项目文件。当前驱动依赖 v3 的分页和摘要 API，不能仅替换 `StoreSource` 指向 v2。历史表来自固定提交 `06ca976` 的源码快照（工作树 `src/` 同时被其他会话修改，故按 `StoreSource` 固定）：
+以下是当时的命令，须使用归档时的 `benchmarks/ReadSidecar` 源码和项目文件。当前驱动依赖 v3 的分页和摘要 API，不能仅替换 `StoreSource` 指向 v2。历史表来自固定提交 `06ca976` 的源码快照（该快照在改名之前，目录仍为 `src/FuFuReFS`、`src/FuFuReFS.Store`，命名空间 `FuFuReFS`；工作树 `src/` 同时被其他会话修改，故按 `StoreSource` 固定）：
 
 ```powershell
 $out = "$PWD\artifacts\next06\readsidecar\base"
@@ -55,7 +55,7 @@ page  = entryCount + 条目（name kind length lastWriteUtcTicks sha256 linkTarg
 ```
 
 - 一页对应一个父目录的直接子项，按名称排序；点查 = 二分页表 + 读 1 页；目录分页 = 读该父目录 1 页（或顺序页）。
-- 绑定项：magic/版本、平台、大小写规则（Windows = OrdinalIgnoreCase，与 `ReFS.PathComparer` 一致）、库 `format` 的精确 JSON 标记（`"FuFuReFS.Store/3/Windows"`）、`PolicyVersion`、代 id、**整条存储父链的清单摘要**，以及目标代的 `data.reclaimed` 标记。
+- 绑定项：magic/版本、平台、大小写规则（Windows = OrdinalIgnoreCase，与 `Trees.PathComparer` 一致）、库 `format` 的精确 JSON 标记（`"Starry.Store/3/Windows"`）、`PolicyVersion`、代 id、**整条存储父链的清单摘要**，以及目标代的 `data.reclaimed` 标记。
 - 逐个检查 `manifest.bin` 的 `FFPG` 版本 3 文件头、尾部根长度、根 SHA-256 和根中的代 id。侧车绕过 Store 的逐页读取，因此还绑定每份完整清单（包括文件头、叶页、目录摘要和根）的 SHA-256；这比只复核根读取更多数据。`index_bytes` 只统计侧车，不含链复核。新增 `leaf_flip` 与 `root_length` 验证用例分别损坏本地叶和根长度。
 - 写入：同目录临时文件 → `Flush(true)` → `File.Move(overwrite: true)` 原子改名；读取方任何一项校验失败都返回状态码给调用方，由调用方丢弃并可重建。
 

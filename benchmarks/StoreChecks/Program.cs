@@ -1,5 +1,5 @@
 using System.Globalization;
-using FuFuReFS.Store.Checks;
+using Starry.Store.Checks;
 
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 if (args.Length == 0 || args[0] is "help" or "-h" or "--help")
@@ -23,7 +23,7 @@ static void Usage()
 {
     Console.WriteLine("Usage: StoreChecks <command> <parent> [options]");
     Console.WriteLine();
-    Console.WriteLine("Independent acceptance checks for FuFuReFS.Store. Every command creates its own");
+    Console.WriteLine("Independent acceptance checks for Starry.Store. Every command creates its own");
     Console.WriteLine("<parent>/ff-storechecks-<command>-<guid> tree, never runs a large workload by default");
     Console.WriteLine("and deletes its tree on completion (failures and --keep retain it for inspection).");
     Console.WriteLine();

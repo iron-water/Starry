@@ -1,6 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
-using FuFuReFS;
+using Starry;
 
 // Run the same client on each OS. The timed workload uses only local paths.
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
@@ -32,7 +32,7 @@ try
     }
     else
     {
-        var caps = ReFS.Probe(root);
+        var caps = Trees.Probe(root);
         if (!caps.SupportsBlockCloning) throw new NotSupportedException(caps.UnavailableReason);
         Console.Error.WriteLine($"ReFS cluster {caps.ClusterBytes}, Dev Drive {caps.IsDevDrive}, workers {new CloneOptions().MaxParallelism}");
     }
@@ -45,7 +45,7 @@ try
 }
 finally
 {
-    if (!layer) ReFS.DeleteDirectory(root);
+    if (!layer) Trees.DeleteDirectory(root);
     else if (finished)
     {
         // A host daemon stays alive after unmount. Only retire this private benchmark Store once idle.
@@ -89,7 +89,7 @@ void Run(int count, int bytes)
         else
         {
             CloneReport report = default;
-            Measure("clone", () => report = ReFS.CloneDirectory(src, dst));
+            Measure("clone", () => report = Trees.CloneDirectory(src, dst));
             if (report.Files != count || report.ClonedBytes + report.CopiedBytes != (long)count * bytes)
                 throw new InvalidDataException("Unexpected clone accounting");
             if (round == 0) Console.Error.WriteLine($"{count} x {bytes}: cloned={report.ClonedBytes}, copied={report.CopiedBytes}, limit={report.ReferenceLimitFallbacks}");
@@ -116,18 +116,18 @@ void Run(int count, int bytes)
         finally
         {
             if (layer) Measure("unmount", () => Cli("workspace", "unmount", workspace, "--discard"));
-            else Measure("delete", () => ReFS.DeleteDirectory(dst));
+            else Measure("delete", () => Trees.DeleteDirectory(dst));
         }
         if (layer) Measure("export", () => Cli("project", "export", project, alt));
-        else Measure("physical", () => ReFS.CloneDirectory(src, alt, new() { Mode = CloneMode.PhysicalCopy }));
+        else Measure("physical", () => Trees.CloneDirectory(src, alt, new() { Mode = CloneMode.PhysicalCopy }));
         var other = names.Select(n => Path.Combine(alt, n)).ToArray();
         Measure("nativeRead", () => Read(0, count, other));
         if (layer) Directory.Delete(alt, true);
-        else ReFS.DeleteDirectory(alt);
+        else Trees.DeleteDirectory(alt);
         if (!layer && count >= 1000)
         {
-            Measure("subtree100", () => ReFS.CloneDirectory(Path.Combine(src, "d000"), alt));
-            ReFS.DeleteDirectory(alt);
+            Measure("subtree100", () => Trees.CloneDirectory(Path.Combine(src, "d000"), alt));
+            Trees.DeleteDirectory(alt);
         }
     }
     Directory.Delete(src, true);
@@ -156,7 +156,7 @@ void Run(int count, int bytes)
     void Sync(int n)
     {
         SyncReport result = default;
-        Measure(n == 0 ? "sync0" : n == 1 ? "sync1" : "syncBatch", () => result = ReFS.SyncDirectory(src, dst));
+        Measure(n == 0 ? "sync0" : n == 1 ? "sync1" : "syncBatch", () => result = Trees.SyncDirectory(src, dst));
         if (result.Files != n || result.UnchangedFiles != count - n) throw new InvalidDataException(result.ToString());
     }
 

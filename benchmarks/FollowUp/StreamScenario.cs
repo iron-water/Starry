@@ -1,9 +1,9 @@
 #if STREAM_MERGE
 using System.Diagnostics;
 using System.Security.Cryptography;
-using FuFuReFS.Store;
+using Starry.Store;
 
-namespace FuFuReFS.FollowUp;
+namespace Starry.FollowUp;
 
 internal static class StreamScenario
 {

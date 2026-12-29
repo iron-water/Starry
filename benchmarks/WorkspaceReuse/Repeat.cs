@@ -1,5 +1,5 @@
-using FuFuReFS;
-using FuFuReFS.Store;
+using Starry;
+using Starry.Store;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
@@ -65,7 +65,7 @@ internal static class Repeat
         if (recycle == "deferred" && strategies.Contains("explicit"))
             throw new ArgumentException("--recycle deferred covers cold and auto; an explicit return already parks the tree.");
 
-        if (!ReFS.Probe(parent).SupportsBlockCloning) throw new ArgumentException("Supply a ReFS parent");
+        if (!Trees.Probe(parent).SupportsBlockCloning) throw new ArgumentException("Supply a ReFS parent");
         string root = Directory.CreateDirectory(Path.Combine(parent, "reuse-" + Guid.NewGuid().ToString("N"))).FullName;
         var volume = new DriveInfo(Path.GetPathRoot(root)!);
         try
@@ -106,7 +106,7 @@ internal static class Repeat
         }
         finally
         {
-            ReFS.DeleteDirectory(root);
+            Trees.DeleteDirectory(root);
         }
     }
 
@@ -297,7 +297,7 @@ internal static class Repeat
     private static void Verify(string work, SnapshotStore store, GenerationId expected, string step)
     {
         string want = store.Manifest(expected).RootHash ?? throw new InvalidDataException("The generation has no root hash.");
-        string got = ReFS.CaptureManifest(work, hashContents: true).RootHash ?? string.Empty;
+        string got = Trees.CaptureManifest(work, hashContents: true).RootHash ?? string.Empty;
         if (got != want) throw new InvalidDataException($"{step}: tree {got} does not match generation {want}.");
     }
 }

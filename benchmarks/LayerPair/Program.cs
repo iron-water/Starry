@@ -5,8 +5,8 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using FuFuReFS;
-using FuFuReFS.Store;
+using Starry;
+using Starry.Store;
 
 string? configuredBash = Environment.GetEnvironmentVariable("PAIR_BASH");
 string bash = ResolveBash(configuredBash, Environment.GetEnvironmentVariable("PAIR_BASH_ENTRY"));
@@ -80,9 +80,9 @@ if (args is ["fr1-reopen", var db])
 if (args is not [var action, var parentArg, var inputArg, var selector])
     throw new ArgumentException("LayerPair init <ReFS-parent> <inputs> <name> | workspace <ReFS-parent> <inputs> <plan.json> | shell <cwd> | shell-run <cwd> <budget-seconds> <command>");
 string parent = Path.GetFullPath(parentArg), inputs = Path.GetFullPath(inputArg);
-var volume = ReFS.Probe(parent);
+var volume = Trees.Probe(parent);
 if (!Directory.Exists(parent) || !Directory.Exists(inputs) || !volume.SupportsBlockCloning ||
-    volume.FileSystem != "ReFS" || volume.VolumeId != ReFS.Probe(inputs).VolumeId)
+    volume.FileSystem != "ReFS" || volume.VolumeId != Trees.Probe(inputs).VolumeId)
     throw new ArgumentException("Both directories must be on the same ReFS volume.");
 Console.Error.WriteLine($"{Environment.OSVersion}, .NET {Environment.Version}, {Environment.ProcessorCount} CPUs, {volume.FileSystem} cluster={volume.ClusterBytes}, dev={volume.IsDevDrive}");
 var json = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
@@ -115,7 +115,7 @@ if (action is "init" or "init-extra")
     Console.WriteLine(JsonSerializer.Serialize(new { group = selector, bootstrap_ms = Ms(t0, t1), init_ms = Ms(t1, t2),
         operation_ms = Ms(t0, t2), files = manifest.FileCount, entries = manifest.Entries.Count, bytes = manifest.LogicalBytes,
         digest, verified = true, phases, workers, pool_threads = ThreadPool.ThreadCount }, json));
-    ReFS.DeleteDirectory(path);
+    Trees.DeleteDirectory(path);
     return 0;
 }
 bool session = action is "loop-pwsh" or "loop-bash";
@@ -280,7 +280,7 @@ foreach (var job in jobs)
     output.pool_threads = ThreadPool.ThreadCount;
     Console.WriteLine(powershell || session ? JsonSerializer.Serialize(new { shell = powershell ? "pwsh" : "bash", session, result = output }, json)
         : JsonSerializer.Serialize(output, json));
-    if (output.verified) ReFS.DeleteDirectory(root);
+    if (output.verified) Trees.DeleteDirectory(root);
 }
 return passed ? 0 : 1;
 

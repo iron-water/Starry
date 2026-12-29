@@ -1,21 +1,21 @@
 # Fork 参数矩阵与候选独立验证
 
 `benchmarks/ForkMatrix` 是独立的 .NET 11 控制台小工具，只通过 `ProjectReference` 引用
-`FuFuReFS.Store`（连带 `FuFuReFS`），没有第三方依赖，也不在 `FuFuReFS.sln` 内。它把
+`Starry.Store`（连带 `Starry`），没有第三方依赖，也不在 `Starry.sln` 内。它把
 `Store.Fork` 与 `Workspace.Checkpoint` 的并行度候选做成小规模矩阵，按计时选出候选，
 再用全新的来源目录和全新的 Store 独立验证该候选。
 
 只使用当前工作树已有的公开 API：`SnapshotStore.Open` / `Initialize` / `Fork` /
 `Manifest` / `OpenRead`、`Workspace.Checkpoint` / `Destroy`、
-`StoreOptions.CloneOptions.MaxParallelism` 和 `ReFS.Probe` / `ReFS.CaptureManifest`。
+`StoreOptions.CloneOptions.MaxParallelism` 和 `Trees.Probe` / `Trees.CaptureManifest`。
 不依赖任何新调优 API，也不修改库、防护、刷盘、摘要或时间戳语义。
 
 ## 前置条件
 
 - .NET 11 SDK 与 .NET 11 运行时。
-- 父目录必须已存在，位于支持块克隆的 ReFS 卷上；程序在开始前用 `ReFS.Probe` 检查，
+- 父目录必须已存在，位于支持块克隆的 ReFS 卷上；程序在开始前用 `Trees.Probe` 检查，
   不满足时抛出 `NotSupportedException`，不会写入任何文件。
-- 父目录不能是驱动器根，也不能是含 `.git` 目录或 `FuFuReFS.sln` 的仓库根。
+- 父目录不能是驱动器根，也不能是含 `.git` 目录或 `Starry.sln` 的仓库根。
 - 每次运行在父目录下新建独占的 `ff-forkmatrix-<guid12>`；不需要管理员权限。
 
 ## 构建
@@ -135,7 +135,7 @@ stderr 打印总结，例如 `forkmatrix: all 13 checks passed (selected concurr
 - 只有抛出的异常逃逸或显式 `--keep` 才保留隔离目录，并把路径打到 stderr。检查失败需要现场时加 `--keep`。
 - 校验使用独立的确定性期望字节，不复用工作区或 Store 中的摘要作为期望：逐文件读取磁盘、逐文件
   `OpenRead`（独立验证全部文件；矩阵试验读改动文件）、核对 `Manifest` 的 `FileCount` / `LogicalBytes` /
-  `DirectoryCount` / `LinkCount` / `RootHash`。磁盘全扫使用 `ReFS.CaptureManifest(root, true)`；对照 Store v3 时，
+  `DirectoryCount` / `LinkCount` / `RootHash`。磁盘全扫使用 `Trees.CaptureManifest(root, true)`；对照 Store v3 时，
   另从磁盘重算所有 ≥ 1 MiB 文件的固定块 Merkle 根，再用 `TreeManifest` 计算相同口径的全树摘要。
 
 ## 限制
@@ -149,7 +149,7 @@ stderr 打印总结，例如 `forkmatrix: all 13 checks passed (selected concurr
 - 计时边界只包含 `Fork` 与 `Checkpoint` 调用本身；不含来源生成、`Initialize`、校验、清理和进程启动。
 - 独立验证修改全部文件，因此与矩阵试验（修改四分之一文件）的工作量不同，只用于验证该候选的
   正确性与基本计时，不用来替代矩阵样本。
-- 校验会多次完整读取磁盘与代内文件（含 `ReFS.CaptureManifest(root, true)`），大参数下校验成本显著，
+- 校验会多次完整读取磁盘与代内文件（含 `Trees.CaptureManifest(root, true)`），大参数下校验成本显著，
   且这些读取不计入耗时。
 - 结果只适合同机同配置的相对观察；本工具不是压测或发布结论来源，也不覆盖取消、权限失败、并发写者或
   卷配额限制。
@@ -158,7 +158,7 @@ stderr 打印总结，例如 `forkmatrix: all 13 checks passed (selected concurr
 
 | 文件 | 内容 |
 | --- | --- |
-| `ForkMatrix.csproj` | net11.0 控制台，`ProjectReference` 引用 `FuFuReFS.Store`，警告视为错误 |
+| `ForkMatrix.csproj` | net11.0 控制台，`ProjectReference` 引用 `Starry.Store`，警告视为错误 |
 | `Program.cs` | 入口、用法与退出码 |
 | `Matrix.cs` | 预热、计时矩阵、评分选择、独立验证 |
 | `Support.cs` | 选项解析、隔离目录、确定性数据生成、校验、CSV 报告 |

@@ -2,10 +2,10 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
-using FuFuReFS;
-using FuFuReFS.Store;
+using Starry;
+using Starry.Store;
 
-namespace FuFuReFS.FollowUp;
+namespace Starry.FollowUp;
 
 /// <summary>CSV rows: command,phase,item,ok,ms,count,detail. Info rows are not checks.</summary>
 internal sealed class Report
@@ -165,7 +165,7 @@ internal sealed class Sandbox : IDisposable
         string? volume = Path.GetPathRoot(full)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         if (trimmed.Length == 0 || string.Equals(trimmed, volume, StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("Refusing to use a drive root as parent: " + full);
-        if (Directory.Exists(Path.Combine(full, ".git")) || File.Exists(Path.Combine(full, "FuFuReFS.sln")))
+        if (Directory.Exists(Path.Combine(full, ".git")) || File.Exists(Path.Combine(full, "Starry.sln")))
             throw new ArgumentException("Refusing to use a repository root as parent: " + full);
         string root = Path.Combine(full, "ff-followup-" + command + "-" + Guid.NewGuid().ToString("N")[..12]);
         Directory.CreateDirectory(root);
@@ -579,7 +579,7 @@ internal static class SupportInfo
     public static string Build()
     {
         var store = typeof(SnapshotStore).Assembly;
-        var core = typeof(ReFS).Assembly;
+        var core = typeof(Trees).Assembly;
         string where = store.Location;
         string built = "";
         try { built = File.GetLastWriteTimeUtc(where).ToString("O", CultureInfo.InvariantCulture); }

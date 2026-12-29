@@ -1,6 +1,6 @@
 using System.Diagnostics;
-using FuFuReFS;
-using FuFuReFS.Store;
+using Starry;
+using Starry.Store;
 
 namespace WorkspaceReuse;
 
@@ -11,7 +11,7 @@ internal static class Sharing
     internal static int Run(string[] args)
     {
         bool cross = args.Length == 6 && args[5] == "cross";
-        if (!cross && args.Length != 5 || !ReFS.Probe(args[0]).SupportsBlockCloning ||
+        if (!cross && args.Length != 5 || !Trees.Probe(args[0]).SupportsBlockCloning ||
             !int.TryParse(args[1], out int files) || files is < 100 or > 100_000 ||
             !int.TryParse(args[2], out int distinct) || distinct < 1 || distinct > 2 * files ||
             !int.TryParse(args[3], out int forks) || forks is < 2 or > 20 ||
@@ -31,7 +31,7 @@ internal static class Sharing
                     BitConverter.TryWriteBytes(data, (i + offset) % distinct);
                     File.WriteAllBytes(Path.Combine(parent, $"f{side}-{i}"), data);
                 }
-            var expected = inputs.Select(x => ReFS.CaptureManifest(x, true).RootHash).ToArray();
+            var expected = inputs.Select(x => Trees.CaptureManifest(x, true).RootHash).ToArray();
             (string Name, int Limit, long ReadBytes)[] routes =
                 [("off", 0, 0), ("owners", files, 0), ("read", files, files * 1024L), ("tight", 128, 32 * 1024L)];
             if (cross) routes = [("off", 0, 0), ("local", files, files * 1024L), ("disk", files, files * 1024L), ("tight", 128, 32 * 1024L)];
@@ -67,7 +67,7 @@ internal static class Sharing
                         if (n == 0) first = ms;
                         open += ms;
                         mark = Stopwatch.GetTimestamp();
-                        if (ReFS.CaptureManifest(w.Root, true).RootHash != expected[side]) throw new InvalidDataException("Wrong materialization");
+                        if (Trees.CaptureManifest(w.Root, true).RootHash != expected[side]) throw new InvalidDataException("Wrong materialization");
                         verify += Stopwatch.GetElapsedTime(mark).TotalMilliseconds;
                         mark = Stopwatch.GetTimestamp();
                         w.Destroy();
@@ -89,7 +89,7 @@ internal static class Sharing
                         throw new InvalidDataException($"Expected {min}..{max} payloads, found {payloads.Length}, logical {logical}, staged {staged}");
                     verify += Stopwatch.GetElapsedTime(audit).TotalMilliseconds;
                     long cleanup = Stopwatch.GetTimestamp();
-                    ReFS.DeleteDirectory(path);
+                    Trees.DeleteDirectory(path);
                     double clean = Stopwatch.GetElapsedTime(cleanup).TotalMilliseconds;
                     double wall = clock.Elapsed.TotalMilliseconds;
                     long allocated = GC.GetTotalAllocatedBytes(true) - before;
@@ -99,7 +99,7 @@ internal static class Sharing
                 }
             return 0;
         }
-        finally { ReFS.DeleteDirectory(root); }
+        finally { Trees.DeleteDirectory(root); }
     }
 
     private sealed record Import(long Staged, double Load, double Save, long Allocated);

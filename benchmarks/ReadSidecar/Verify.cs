@@ -1,5 +1,5 @@
-using FuFuReFS;
-using FuFuReFS.Store;
+using Starry;
+using Starry.Store;
 
 namespace ReadSidecar;
 
@@ -186,7 +186,7 @@ static class Verify
     private static VerifyRow StoreFormatForge(string dir)
     {
         var fx = Create(dir);
-        Build(fx, fx.Gen1, new Forge(StoreFormat: "FuFuReFS.Store/2/Windows"));
+        Build(fx, fx.Gen1, new Forge(StoreFormat: "Starry.Store/2/Windows"));
         return Row("storeformat_forge", Status(fx, fx.Gen1, "a\\f0"), V3(fx, fx.Gen1, "a\\f0", out _), Rebuild(fx, fx.Gen1), "claims a legacy v2 store format");
     }
 

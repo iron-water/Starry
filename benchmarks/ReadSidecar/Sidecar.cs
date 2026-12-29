@@ -3,8 +3,8 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using FuFuReFS;
-using FuFuReFS.Store;
+using Starry;
+using Starry.Store;
 
 namespace ReadSidecar;
 
@@ -37,7 +37,7 @@ static class Fmt
     public static StringComparer Comparer => OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
     public static byte Platform => OperatingSystem.IsWindows() ? (byte)1 : (byte)0;
     public static byte CaseRule => OperatingSystem.IsWindows() ? (byte)1 : (byte)0;
-    public static string StoreFormat => "FuFuReFS.Store/3/" + (OperatingSystem.IsWindows() ? "Windows" : "Unix");
+    public static string StoreFormat => "Starry.Store/3/" + (OperatingSystem.IsWindows() ? "Windows" : "Unix");
 
     /// <summary>GenerationId.Key is internal; keep the same shape and reject anything else before using it as a path.</summary>
     public static bool IsGenerationId(string? value) =>
@@ -52,7 +52,7 @@ static class Fmt
     public static bool ValidName(string name) => name.Length > 0 && name is not ("." or "..") &&
         name.IndexOfAny(InvalidNameChars) < 0 && !(OperatingSystem.IsWindows() && name[^1] is '.' or ' ');
 
-    /// <summary>Same normalization as ReFS.CheckedRelative, used for stored owner paths and link targets.</summary>
+    /// <summary>Same normalization as Trees.CheckedRelative, used for stored owner paths and link targets.</summary>
     public static bool ValidRelative(string path, out string normalized)
     {
         normalized = path.Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar);

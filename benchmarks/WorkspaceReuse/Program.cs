@@ -1,5 +1,5 @@
-using FuFuReFS;
-using FuFuReFS.Store;
+using Starry;
+using Starry.Store;
 using System.Diagnostics;
 using System.Globalization;
 
@@ -20,7 +20,7 @@ if (args.Length > 0 && args[0] == "--cycles")
 if (args.Length > 0 && args[0] == "--repeat")
     return await WorkspaceReuse.Repeat.RunAsync(args[1..]);
 string parent = Path.GetFullPath(args.Single());
-if (!ReFS.Probe(parent).SupportsBlockCloning) throw new ArgumentException("Supply a ReFS parent");
+if (!Trees.Probe(parent).SupportsBlockCloning) throw new ArgumentException("Supply a ReFS parent");
 string root = Directory.CreateDirectory(Path.Combine(parent, "reuse-" + Guid.NewGuid().ToString("N"))).FullName;
 var volume = new DriveInfo(Path.GetPathRoot(root)!);
 try
@@ -53,7 +53,7 @@ try
         timer.Restart();
         using var lease = await pool.RentAsync(work, mode is "hit" or "empty");
         double open = Split();
-        if (lease.FromWarmPool != (mode == "hit") || ReFS.CaptureManifest(work, true).RootHash != baseline)
+        if (lease.FromWarmPool != (mode == "hit") || Trees.CaptureManifest(work, true).RootHash != baseline)
             throw new InvalidDataException("Invalid initial tree or rent path");
         double edits = 0, max = 0;
         for (int cycle = 0; cycle < (shape == "W2" ? 20 : 1); cycle++)
@@ -67,7 +67,7 @@ try
             max = Math.Max(elapsed, max);
             if (report.ChangedPaths != (shape == "W2" ? 1 : 10)) throw new InvalidDataException("Change count");
         }
-        if (store.Manifest(lease.Workspace.Current).RootHash != ReFS.CaptureManifest(work, true).RootHash)
+        if (store.Manifest(lease.Workspace.Current).RootHash != Trees.CaptureManifest(work, true).RootHash)
             throw new InvalidDataException("Checkpoint mismatch");
         bool queued = false, reused = false;
         long before = volume.AvailableFreeSpace;
@@ -92,12 +92,12 @@ try
         if (mode is "hit" or "empty")
         {
             using var next = await pool.RentAsync(work);
-            if (!next.FromWarmPool || ReFS.CaptureManifest(work, true).RootHash != baseline)
+            if (!next.FromWarmPool || Trees.CaptureManifest(work, true).RootHash != baseline)
                 throw new InvalidDataException("Contaminated next rent");
             next.Workspace.Destroy();
         }
         Console.WriteLine($"{shape},{mode},{lease.FromWarmPool},{prepare},{open},{edits},{max},{release},{drain},{refill},{prepare + open + edits + release + drain + refill},{before},{after},{final},{queued},{reused},True");
     }
 }
-finally { ReFS.DeleteDirectory(root); }
+finally { Trees.DeleteDirectory(root); }
 return 0;

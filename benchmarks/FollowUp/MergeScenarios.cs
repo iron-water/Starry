@@ -1,9 +1,9 @@
 using System.Security.Cryptography;
 using System.Text;
-using FuFuReFS;
-using FuFuReFS.Store;
+using Starry;
+using Starry.Store;
 
-namespace FuFuReFS.FollowUp;
+namespace Starry.FollowUp;
 
 /// <summary>Plans a three-way merge and records ContentMerge and Conflict entries without publishing the conflict.</summary>
 internal static class MergeScenarios
@@ -19,7 +19,7 @@ internal static class MergeScenarios
         string source = sandbox.CreatedDirectory("source");
         Data.SeedMerge(source);
         report.Info(command, "build", SupportInfo.Build());
-        report.Info(command, "volume", SupportInfo.Volume(ReFS.Probe(sandbox.Root)));
+        report.Info(command, "volume", SupportInfo.Volume(Trees.Probe(sandbox.Root)));
 
         var store = SnapshotStore.Open(sandbox.PathOf("store"));
         try

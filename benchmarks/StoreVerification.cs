@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
-using FuFuReFS;
-using FuFuReFS.Store;
+using Starry;
+using Starry.Store;
 
 // Store v3 payload hashes are not the external SHA-256 used by ReFS and cross-engine fixtures.
 // Only use this adapter in verification, never to produce a benchmark's external input digest.
@@ -21,7 +21,7 @@ internal static class StoreVerification
     // For a mixed tree replace only the large file digests and let TreeManifest hash the result.
     internal static string DiskRoot(string root, TreeManifest? disk = null)
     {
-        disk ??= ReFS.CaptureManifest(root, hashContents: true);
+        disk ??= Trees.CaptureManifest(root, hashContents: true);
         if (!disk.HashContents) throw new InvalidDataException("Verification needs content hashes.");
         if (!disk.Entries.Any(e => e.Kind == EntryKind.File && e.Length >= Block)) return disk.RootHash;
 

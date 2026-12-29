@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
-using FuFuReFS.Store;
+using Starry.Store;
 
 // Diagnostic samples never contribute to paired.csv. Read the same bytes with the same outer call boundary.
 internal static class Fr1Probe

@@ -1,0 +1,85 @@
+# Loopback btrfs feature tests on GitHub-hosted Ubuntu.
+#
+# The runner creates its own sparse image, attaches it to a free loop device with
+# losetup, formats and mounts it, then runs the test suites that accept
+# `--btrfs <absolute dir>`. scripts/ci/Run-BtrfsTests.sh owns everything inside one
+# exclusive ~/ff-grand-<GUID> (image, mountpoint, private HOME/XDG/TMPDIR, logs),
+# checks identity before unmount/delete, and reports UNAVAILABLE (exit 3/4) when
+# btrfs-progs or passwordless sudo is missing. No self-hosted runner is needed and
+# no global mount configuration is written.
+name: Test btrfs
+on:
+  push:
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'scripts/ci/Run-BtrfsTests.sh'
+      - '.github/workflows/btrfs.yml'
+      - 'Starry.sln'
+      - 'global.json'
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'scripts/ci/Run-BtrfsTests.sh'
+      - '.github/workflows/btrfs.yml'
+      - 'Starry.sln'
+      - 'global.json'
+  workflow_dispatch:
+    inputs:
+      size_mb:
+        description: 'Sparse loopback image size in MiB (>=128).'
+        required: false
+        default: '1024'
+      mount_options:
+        description: 'Mount options for the per-run btrfs mount (default: noatime).'
+        required: false
+        default: 'noatime'
+      projects:
+        description: 'auto | all | space-separated test projects passed to --btrfs.'
+        required: false
+        default: 'auto'
+permissions:
+  contents: read
+concurrency:
+  group: btrfs-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  loopback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '11.0.x'
+      - name: Install btrfs-progs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends btrfs-progs
+          mkfs.btrfs --version
+      - name: Verify loopback btrfs prerequisites
+        run: bash scripts/ci/Run-BtrfsTests.sh --check
+      - name: Build
+        run: dotnet build Starry.sln -c Release -warnaserror
+      - name: Run loopback btrfs feature tests
+        env:
+          BTRFS_SIZE_MB: ${{ inputs.size_mb || '1024' }}
+          BTRFS_MOUNT_OPTIONS: ${{ inputs.mount_options || 'noatime' }}
+          BTRFS_PROJECTS: ${{ inputs.projects || 'auto' }}
+        run: |
+          bash scripts/ci/Run-BtrfsTests.sh \
+            --size-mb "$BTRFS_SIZE_MB" \
+            --mount-options "$BTRFS_MOUNT_OPTIONS" \
+            --projects "$BTRFS_PROJECTS"
+      - name: Show residual state on failure
+        if: failure()
+        run: |
+          echo '--- mountinfo under ff-grand ---'
+          grep -F 'ff-grand-' /proc/self/mountinfo || true
+          echo '--- loop devices ---'
+          losetup -a || true
+          echo '--- disk ---'
+          df -hT /home/runner || true

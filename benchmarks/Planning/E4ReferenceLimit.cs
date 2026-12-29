@@ -1,6 +1,6 @@
 using System.ComponentModel;
 using System.Globalization;
-using FuFuReFS;
+using Starry;
 
 // E4: find the exact clone ordinal where a ReFS block-reference limit first forces a physical
 // fallback, compare that with clones taken from an already-cloned file, confirm the Win32 347
@@ -26,7 +26,7 @@ internal static class E4ReferenceLimit
         bool continueAfterFallback = args.Flag("continue-after-fallback");
 
         using var root = new PlanRoot(parent, "e4", keep);
-        var caps = ReFS.Probe(root.FullPath);
+        var caps = Trees.Probe(root.FullPath);
         if (!caps.SupportsBlockCloning)
             throw new NotSupportedException("E4 requires --parent on a ReFS volume: " + (caps.UnavailableReason ?? caps.FileSystem));
         if (bytes < caps.ClusterBytes)
@@ -62,7 +62,7 @@ internal static class E4ReferenceLimit
                 string error = "";
                 try
                 {
-                    timing = Bench.Time(() => report = ReFS.CloneFile(source, destination, options));
+                    timing = Bench.Time(() => report = Trees.CloneFile(source, destination, options));
                 }
                 catch (Exception e)
                 {
@@ -73,7 +73,7 @@ internal static class E4ReferenceLimit
                 string verified = "";
                 if (check)
                 {
-                    bool same = Trees.SameFile(source, destination);
+                    bool same = FixtureTrees.SameFile(source, destination);
                     verified = same ? "true" : "false";
                     verifiedChecks++;
                     if (!same) Console.Error.WriteLine($"{phase} #{ordinal}: content mismatch after clone");
@@ -102,7 +102,7 @@ internal static class E4ReferenceLimit
         {
             try
             {
-                ReFS.CloneFile(base1, probe, new CloneOptions { Mode = CloneMode.RequireBlockClone, MaxParallelism = 1 });
+                Trees.CloneFile(base1, probe, new CloneOptions { Mode = CloneMode.RequireBlockClone, MaxParallelism = 1 });
                 strictError = "no-error";
             }
             catch (Win32Exception e)
@@ -125,17 +125,17 @@ internal static class E4ReferenceLimit
 
         if (!keep)
         {
-            try { ReFS.DeleteDirectory(level1); } catch (IOException e) { Console.Error.WriteLine("Cleanup l1 failed: " + e.Message); }
+            try { Trees.DeleteDirectory(level1); } catch (IOException e) { Console.Error.WriteLine("Cleanup l1 failed: " + e.Message); }
         }
 
         // Level 2: clone source is itself a clone. The same extents are referenced again.
         string base2 = NewBase("base2.bin");
         string level2Source = Path.Combine(files, "level2-source.bin");
-        ReFS.CloneFile(base2, level2Source, options);
+        Trees.CloneFile(base2, level2Source, options);
         int level2First = CloneSeries("l2", level2Source, level2, copies, !continueAfterFallback);
         if (!keep)
         {
-            try { ReFS.DeleteDirectory(level2); } catch (IOException e) { Console.Error.WriteLine("Cleanup l2 failed: " + e.Message); }
+            try { Trees.DeleteDirectory(level2); } catch (IOException e) { Console.Error.WriteLine("Cleanup l2 failed: " + e.Message); }
         }
 
         // Rotation: a managed replica replaces the baseline before the threshold is crossed.
@@ -167,7 +167,7 @@ internal static class E4ReferenceLimit
                 if (firstRotation == 0) firstRotation = ordinal;
             }
             bool check = error.Length == 0 && (ordinal == 1 || rotated || ordinal == rotationCopies);
-            string verified = check ? Trees.SameFile(base3, destination) ? "true" : "false" : "";
+            string verified = check ? FixtureTrees.SameFile(base3, destination) ? "true" : "false" : "";
             Csv.Write("rotation", ordinal, timing.Ms, timing.AllocatedBytes,
                 report?.CloneResult.ClonedBytes ?? 0, report?.CloneResult.CopiedBytes ?? 0,
                 report?.CloneResult.ReferenceLimitFallbacks ?? 0, "", rotated,
@@ -181,7 +181,7 @@ internal static class E4ReferenceLimit
         Console.Error.WriteLine($"E4 rotation: {rotations} rotation(s), first at {(firstRotation == 0 ? "none" : firstRotation.ToString(CultureInfo.InvariantCulture))}; verified checks {verifiedChecks}");
         if (!keep)
         {
-            try { ReFS.DeleteDirectory(rotation); } catch (IOException e) { Console.Error.WriteLine("Cleanup rotation failed: " + e.Message); }
+            try { Trees.DeleteDirectory(rotation); } catch (IOException e) { Console.Error.WriteLine("Cleanup rotation failed: " + e.Message); }
         }
 
         root.Completed = true;

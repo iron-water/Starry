@@ -1,9 +1,9 @@
 using System.Diagnostics;
 using System.Globalization;
-using FuFuReFS;
-using FuFuReFS.Store;
+using Starry;
+using Starry.Store;
 
-namespace FuFuReFS.ForkMatrix;
+namespace Starry.ForkMatrix;
 
 internal static class MatrixCommand
 {
@@ -22,7 +22,7 @@ internal static class MatrixCommand
         int bytes = options.Int("bytes", 1024, 1, 1_048_576);
         if ((long)files * bytes > 1L << 30)
             throw new ArgumentOutOfRangeException("--files/--bytes", (long)files * bytes, "files*bytes must not exceed 1073741824");
-        var volume = ReFS.Probe(parent);
+        var volume = Trees.Probe(parent);
         if (!volume.SupportsBlockCloning)
             throw new NotSupportedException("ForkMatrix requires a ReFS volume with block cloning: " + parent +
                 (string.IsNullOrEmpty(volume.UnavailableReason) ? "" : " (" + volume.UnavailableReason + ")"));

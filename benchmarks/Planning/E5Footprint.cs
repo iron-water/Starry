@@ -1,5 +1,5 @@
 using System.Globalization;
-using FuFuReFS;
+using Starry;
 
 // E5: create ten workspace copies on the ReFS volume (block-cloned) and ten physical copies on a
 // second volume, then compare logical bytes with the free-space delta measured around each copy.
@@ -33,7 +33,7 @@ internal static class E5Footprint
         bool keep = args.Flag("keep");
 
         using var refsRoot = new PlanRoot(parent, "e5", keep);
-        var caps = ReFS.Probe(refsRoot.FullPath);
+        var caps = Trees.Probe(refsRoot.FullPath);
         if (!caps.SupportsBlockCloning)
             throw new NotSupportedException("E5 requires --parent on a ReFS volume: " + (caps.UnavailableReason ?? caps.FileSystem));
         string refsVolume = Path.GetPathRoot(refsRoot.FullPath)!;
@@ -73,9 +73,9 @@ internal static class E5Footprint
             if (!Directory.Exists(source)) throw new DirectoryNotFoundException("--source not found: " + source);
             staged = Path.Combine(refsRoot.FullPath, "source");
             CloneReport copy = default;
-            BenchTime staging = Bench.Time(() => copy = ReFS.CloneDirectory(source, staged,
+            BenchTime staging = Bench.Time(() => copy = Trees.CloneDirectory(source, staged,
                 new CloneOptions { Mode = CloneMode.Auto }));
-            TreeStats sourceStats = Trees.Count(staged);
+            TreeStats sourceStats = FixtureTrees.Count(staged);
             Console.Error.WriteLine($"E5: staged source {source}: files={sourceStats.Files} dirs={sourceStats.Directories} " +
                 $"bytes={sourceStats.Bytes} cloned={copy.ClonedBytes} copied={copy.CopiedBytes}");
             Csv.Write(refsVolume, sourceDrive.DriveFormat, "source-copy", 0, sourceStats.Files,
@@ -88,8 +88,8 @@ internal static class E5Footprint
             Generate(staged, files, bytesPerFile);
         }
 
-        TreeStats stats = Trees.Count(staged);
-        string[] sample = Trees.Sample(staged, verifySample);
+        TreeStats stats = FixtureTrees.Count(staged);
+        string[] sample = FixtureTrees.Sample(staged, verifySample);
         Console.Error.WriteLine($"E5: workspaces={copies} files={stats.Files} dirs={stats.Directories} logicalBytes={stats.Bytes}");
 
         long required = stats.Bytes * copies + 128L * 1024 * 1024;
@@ -117,14 +117,14 @@ internal static class E5Footprint
             string error = "";
             try
             {
-                timing = Bench.Time(() => report = ReFS.CloneDirectory(staged, destination, cloneOptions));
+                timing = Bench.Time(() => report = Trees.CloneDirectory(staged, destination, cloneOptions));
             }
             catch (Exception e)
             {
                 error = e.GetType().Name + ": " + e.Message;
             }
             long after = sourceDrive.AvailableFreeSpace;
-            int mismatches = error.Length == 0 && sample.Length > 0 ? Trees.CompareContent(staged, destination, sample) : -1;
+            int mismatches = error.Length == 0 && sample.Length > 0 ? FixtureTrees.CompareContent(staged, destination, sample) : -1;
             Emit(sourceDrive, "refs-clone", index, stats, before, after, timing, report, mismatches, error);
             refsLogical += stats.Bytes;
             refsUsed += before - after;
@@ -136,14 +136,14 @@ internal static class E5Footprint
             error = "";
             try
             {
-                timing = Bench.Time(() => report = ReFS.CloneDirectory(staged, targetDestination, physicalOptions));
+                timing = Bench.Time(() => report = Trees.CloneDirectory(staged, targetDestination, physicalOptions));
             }
             catch (Exception e)
             {
                 error = e.GetType().Name + ": " + e.Message;
             }
             long targetAfter = targetDrive.AvailableFreeSpace;
-            mismatches = error.Length == 0 && sample.Length > 0 ? Trees.CompareContent(staged, targetDestination, sample) : -1;
+            mismatches = error.Length == 0 && sample.Length > 0 ? FixtureTrees.CompareContent(staged, targetDestination, sample) : -1;
             Emit(targetDrive, "physical-copy", index, stats, targetBefore, targetAfter, timing, report, mismatches, error);
             targetLogical += stats.Bytes;
             targetUsed += targetBefore - targetAfter;

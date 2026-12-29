@@ -1,8 +1,8 @@
 using System.Globalization;
-using FuFuReFS;
-using FuFuReFS.Store;
+using Starry;
+using Starry.Store;
 
-namespace FuFuReFS.ForkMatrix;
+namespace Starry.ForkMatrix;
 
 internal sealed class Options
 {
@@ -109,7 +109,7 @@ internal sealed class Sandbox : IDisposable
         string? volume = Path.GetPathRoot(full)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         if (trimmed.Length == 0 || string.Equals(trimmed, volume, StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("Refusing to use a drive root as parent: " + full);
-        if (Directory.Exists(Path.Combine(full, ".git")) || File.Exists(Path.Combine(full, "FuFuReFS.sln")))
+        if (Directory.Exists(Path.Combine(full, ".git")) || File.Exists(Path.Combine(full, "Starry.sln")))
             throw new ArgumentException("Refusing to use a repository root as parent: " + full);
         string root = Path.Combine(full, "ff-forkmatrix-" + Guid.NewGuid().ToString("N")[..12]);
         Directory.CreateDirectory(root);

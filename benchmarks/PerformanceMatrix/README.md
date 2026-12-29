@@ -2,6 +2,8 @@
 
 [2026-12-29 · ReFS、WSL2 与 LayerFS 综合对照](results/2026-12-29/) · [上游 130 行成绩](results/2026-12-29/upstream/cases.csv) · [分项对比](results/2026-12-29/pair/items.csv) · [并发与重试](results/2026-12-29/turn/concurrent.csv) · [离线复算](results/2026-12-29/summarize.py)
 
+> **历史与品牌边界**：`results/` 下的归档数据（2026-12-16、2026-12-29 等）均由改名前的 **FuFuReFS**（0.2.x）产生，`paired.csv` 等表的 `faster`/`consistent` 列仍写 `FuFuReFS`，本页保留这些原名与旧提交，不与 **Starry**（0.3.0）新测混算；当前工作树、命令行与 `Trees.*` API 使用 Starry 名称。
+
 ## 2026-12-16 参考数据
 
 [2026-12-16 完整 CSV 目录](results/2026-12-16/) · [按场景查询](results/2026-12-16/cases.csv) · [分段统计](results/2026-12-16/stats.csv) · [双端三轮中位数](results/2026-12-16/layer/medians.csv) · [额外双端工作区](results/2026-12-16/extended.csv) · [额外双端导入](results/2026-12-16/imports.csv)
@@ -47,7 +49,7 @@ dotnet $dll R:\ fleet 1000 1024 wide 8 4 10 3 65536 Auto 8
 ```
 
 - [run.py](run.py) 固定尺寸、种子 7301 和顺序；每个配置独立进程，轮次共用输入。卷控制组只运行 `clone history`，另用 NTFS 父目录与全新输出。`cases.csv` 记录整个进程、输入 SHA-256、初始化、验证标志、清理与资源。`samples.csv` 按 ID 给出原始轮次。`phases.csv` 中 `r=-1,section=setup` 表示导入；嵌套阶段、各线程累计时间与外层墙钟不可相加。`deliveries.csv` 从同一组开始时刻记录各工作区的完成时间。`stats.csv` 保留首次、全体及后续中位数，仅 n≥20 给最近秩 P95。零长度文件首次变化写入 1 B，后续克隆计入这一字节。
-- 当前驱动对照 Store v3 时将 ≥ 1 MiB 文件的磁盘内容重算为固定块 Merkle 根，再核对整树；`index` 在夹具阶段预先建立期望根，读验证按相同规则计算。`input`、克隆和 GC 后物化核验仍使用 `ReFS.CaptureManifest` 的平坦文件 SHA-256，便于与非 Store 场景对照。
+- 当前驱动对照 Store v3 时将 ≥ 1 MiB 文件的磁盘内容重算为固定块 Merkle 根，再核对整树；`index` 在夹具阶段预先建立期望根，读验证按相同规则计算。`input`、克隆和 GC 后物化核验仍使用 `Trees.CaptureManifest` 的平坦文件 SHA-256，便于与非 Store 场景对照。
 - `fleet` 各轮新建目录，组内并发，完整检查后同步删除。`history`、`large` 在同一工作区持续提交，最后检查完整树、执行备份计划、GC 截断和重开物化核验。`index` 先取 `Manifest`，再取 `RootHash`，最后 `OpenRead`；读成本与顺序有关。`clone` 按轮修改源并改变时间戳以符合元数据同步约定；Store 组则恢复原时间戳。
 - [复用、压力、跨进程](../WorkspaceReuse/README.md) 与 [双端、PowerShell 7](../LayerPair/README.md) 使用各自的计时边界。三轮 `summarize.py` 输出可用 `python.exe -B benchmarks/PerformanceMatrix/paired.py <新目录> <第一轮results> <第二轮results> <第三轮results>` 复算。`--ahead <目录>` 可读取 `ahead-顺序-预算.jsonl`，以 `PAIR_CASES=E1,E2,E3,E4,E5`、`PAIR_TIMINGS=1`、`PAIR_READ_AHEAD_BYTES=0,134217728,134217728,0` 分四次运行，每次只用一个预算。
 - `candidates.csv` 保留筛选阶段每次原始数值，不能与固定版组成同一分布。`ab-*` 是优化前 base 和 root 缓存候选的 ABBA；`hashpair-*` 为 verify 串行尾批和 multi 并行尾批；`delete-1/4` 原实现对 `2/3` 窄层按文件调度；`large-*` 对照 root/limit (1 MiB)、b256 和 b4 读取缓冲，保留原值；`probe-*` 比较单工作区线程数和共享上限。进程 CPU、分配、峰值在同一文件各行重复，不能按轮累加。部分候选未保留，只有最后一版有完整源码。`sources.csv` 为源码按 LF 归一的摘要，`binaries.csv` 为矩阵生产 DLL 与驱动，`runners.csv` 为其余运行器指纹。原始 JSONL、临时构建和大输入不入库。

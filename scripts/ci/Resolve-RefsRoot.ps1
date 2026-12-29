@@ -22,7 +22,7 @@ pwsh -NoProfile -File scripts/ci/Resolve-RefsRoot.ps1 -Path 'R:\ci'
 
 .EXAMPLE
 $root = ./scripts/ci/Resolve-RefsRoot.ps1 -Path R:\ci
-dotnet run --project tests/FuFuReFS.Tests -c Release -- --refs $root
+dotnet run --project tests/Starry.Tests -c Release -- --refs $root
 #>
 [CmdletBinding()]
 param(
@@ -85,7 +85,7 @@ if ($drive.AvailableFreeSpace -lt $MinimumFreeBytes) {
         $realDriveRoot, ($drive.AvailableFreeSpace / 1GB), ($MinimumFreeBytes / 1GB))
 }
 
-$probe = Join-Path $real ('.fufurefs-ci-' + [Guid]::NewGuid().ToString('N'))
+$probe = Join-Path $real ('.starry-ci-' + [Guid]::NewGuid().ToString('N'))
 try {
     [IO.Directory]::CreateDirectory($probe) | Out-Null
     $probeFile = Join-Path $probe 'probe.bin'

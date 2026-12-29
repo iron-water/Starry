@@ -1,6 +1,6 @@
 using System.Text.Json;
-using FuFuReFS;
-using FuFuReFS.Store;
+using Starry;
+using Starry.Store;
 
 namespace ReadSidecar;
 
@@ -227,7 +227,7 @@ static class Runner
 
     private static void Delete(string sandbox)
     {
-        try { ReFS.DeleteDirectory(sandbox); }
+        try { Trees.DeleteDirectory(sandbox); }
         catch (Exception)
         {
             foreach (string path in Directory.EnumerateFiles(sandbox, "*", SearchOption.AllDirectories))

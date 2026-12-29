@@ -2,6 +2,8 @@
 
 [2026-12-29 · LayerFS 2.0.1 主线与 Store v3 对照](../PerformanceMatrix/results/2026-12-29/) · [三轮配对](../PerformanceMatrix/results/2026-12-29/pair/paired.csv) · [导入](../PerformanceMatrix/results/2026-12-29/pair/imports.csv) · [免挂载公共操作](../PerformanceMatrix/results/2026-12-29/pair/logical.csv)
 
+> **历史与品牌边界**：本页历史章节与 `results/` 下的归档数据均由改名前的 **FuFuReFS**（0.2.x）产生，`paired.csv` 的 `faster` 列仍写 `FuFuReFS`；当前版本为 **Starry**（0.3.0），当前工作树、命令行与 `Trees.*` API 使用 Starry 名称。归档 CSV 保留原名与旧提交，不重写；对历史目录做复算或 `parity.py` 比对时注意 `faster` 标签差异（当前脚本写 `Starry`）。
+
 历史基线　[27 个用例](results/2026-12-14/paired.csv) · [导入](results/2026-12-14/init.csv) · [W2 逐周期](results/2026-12-14/cycles.csv) · [校验](results/2026-12-14/checks.csv) · [被测代码摘要](results/2026-12-14/sources.csv)
 
 [冷分叉和大文件回读](results/2026-12-15-next/README.md) · [轮换、并行校验和新一轮对照](results/2026-12-15-parity/README.md)
@@ -51,7 +53,7 @@ Store v3 的 `TreeEntry.Sha256` 在文件 ≥ 1 MiB 时为固定块 Merkle 根�
 
 `layer_host.py` 校验上游 runner 摘要，在专属临时目录的副本里调整 `run_workspace_one_shot` 和 `run_repeat_cycles`。它省去沙箱建立和机器迁移，改用 `workspace mount --host`，调用者为 `bench`，加 `--json` 适配本机版本。保留原四阶段计时，`run_store_call` 保持原样。导出验证和等待主机 daemon 空闲都在计时外。每项独占新建的 Store。上游默认使用 Docker，本地变体只适用于宿主对照。
 
-`Program.cs` 直接调用当前工作树的 `FuFuReFS.Store`。双方用相同 Bash 指令，Windows 用 Git Bash，并将 `python3` 映射到本机 `python.exe`。工作区采用完整 `Fork`，提交包括 `Checkpoint`、`Publish`，关闭包括删除物化目录。W2 的 20 次更新保持工作区打开。CSV 中的 `*_total_ms` 是同一行打开、执行、提交、关闭四项之和，FR1 仅计读取。建库和分支初始化列在 `*_prep_ms`。`fufu_over_layer` 为两者总耗时相除。`fufu_hashed` 是扫描时哈希的文件数，不含暂存再校验。`fufu_incremental` 统计增量检查点次数。
+`Program.cs` 直接调用当前工作树的 `Starry.Store`。双方用相同 Bash 指令，Windows 用 Git Bash，并将 `python3` 映射到本机 `python.exe`。工作区采用完整 `Fork`，提交包括 `Checkpoint`、`Publish`，关闭包括删除物化目录。W2 的 20 次更新保持工作区打开。CSV 中的 `*_total_ms` 是同一行打开、执行、提交、关闭四项之和，FR1 仅计读取。建库和分支初始化列在 `*_prep_ms`。`fufu_over_layer` 为两者总耗时相除。`fufu_hashed` 是扫描时哈希的文件数，不含暂存再校验。`fufu_incremental` 统计增量检查点次数。
 
 第八轮驱动在 Windows 已有控制台时复用控制台，否则仍以无窗口方式运行。每次命令保留独立进程、Job、stdout/stderr 管道与超时清理。T1–T3 不接受非空错误输出，T3 还要求最后的 `find | wc` 条目数为 1,011 或 10,101。W2 在打开工作区后开始 15 秒共享周期预算，每次启动只给剩余时间，提交后再检查截止时间；这不是对同步存储 API 的强制中断，也不同于上游从挂载前开始的截止时间。打开和销毁均仍计入整组结果。
 
@@ -70,9 +72,9 @@ python -B benchmarks/LayerPair/summarize.py --from-csv benchmarks/LayerPair/resu
 | [lifecycle.csv](results/2026-12-14/derived/lifecycle.csv) | 逐行给出双方 `open + commit + close`、`prep + total` 和各自耗时比。FR1 的四阶段及生命周期留空，保留读取和准备成本 |
 | [summary.csv](results/2026-12-14/derived/summary.csv) | 26 个完整工作区的总耗时比、生命周期耗时比各取等权几何平均，导入三组另算。单列 FR1、W2 首提交和后 19 次中位数 |
 
-比值用原始毫秒值计算，分子均为 FuFuReFS，分母均为 LayerFS。W2 只打开和关闭一次。执行加提交的中位数先在每轮内求和。历史单轮 `lifecycle` 为 6,374.74 / 440.669464 ms，跨系统结果包含平台差异。
+比值用原始毫秒值计算，分子均为 Starry（`fufu_*` 列名与历史归档沿用改名前的 FuFuReFS 标识），分母均为 LayerFS。W2 只打开和关闭一次。执行加提交的中位数先在每轮内求和。历史单轮 `lifecycle` 为 6,374.74 / 440.669464 ms，跨系统结果包含平台差异。
 
-## 采集 FuFuReFS 分段数据
+## 采集 Starry 分段数据
 
 每次 `workspace` 调用都保留原 `commit_ms`，在 `Checkpoint` 返回时取一次时间戳，分别计算 `checkpoint_ms` 和 `publish_ms`。首提交与后续提交分开标记。要进一步采集 Store 内部数据，在需要诊断的 `init` 或 `workspace` 进程中设置 `PAIR_TIMINGS=1`。默认关闭，采集本身有开销。
 
@@ -128,7 +130,7 @@ try {
 
 ## 在相同检出上复现一轮
 
-使用具备 WSL2、可用的主机 FUSE 和已有 ReFS 数据卷的 Windows 主机。仅在独立目录运行。先准备匹配版本的可信源码、Rust 离线依赖、Python 3.10 或以上版本、OpenSSL、Git Bash 和 .NET 11 SDK。命令在 FuFuReFS 仓库根的 PowerShell 7 中执行。以下示例在缺少本地副本时下载 `Ephemeral-AI-Lab/layerfs-benchmark` 的 `adfa4f402` 源码归档。也可将 `$archive` 指向事先下载的同一份压缩包。代码会执行所选套件提供的命令，输入计划摘要在两个客户端中均有校验。
+使用具备 WSL2、可用的主机 FUSE 和已有 ReFS 数据卷的 Windows 主机。仅在独立目录运行。先准备匹配版本的可信源码、Rust 离线依赖、Python 3.10 或以上版本、OpenSSL、Git Bash 和 .NET 11 SDK。命令在 Starry 仓库根的 PowerShell 7 中执行。以下示例在缺少本地副本时下载 `Ephemeral-AI-Lab/layerfs-benchmark` 的 `adfa4f402` 源码归档。也可将 `$archive` 指向事先下载的同一份压缩包。代码会执行所选套件提供的命令，输入计划摘要在两个客户端中均有校验。
 
 ```powershell
 $ErrorActionPreference = 'Stop'

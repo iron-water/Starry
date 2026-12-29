@@ -64,9 +64,9 @@ dotnet run --project benchmarks/WorkspaceReuse -c Release -- --logical R:\ --arm
 
 ### 可选独立 Linux LayerFS SDK 对照
 
-[`layer_apply.py`](layer_apply.py) 与 [`layer_apply.rs`](layer_apply.rs) 提供独立于 FuFuReFS 实现的可选 Linux 对照，固定对端提交为 `e581188f7756ead42b17369b010eaa0e7478a91a`。脚本在 `--parent` 下建立 `ff-sdk-` 临时目录和私有 `LAYERFS_ROOT`，由父进程调用同一份 Release 的 `layerfs` CLI 建立全新 home 并导入共享种子，随后启动常驻 Rust SDK 驱动进程，用 `branch.fork` 与 `file.apply` 完成全部计时轮次。计时完成后父进程通过 `project export` 导出分支并在计时外逐文件核验。脚本固定 1024 字节文件，没有 `--bytes` 参数。文件内容格式与 `--bytes 1024` 的逻辑变更一致，`content_sha256` 算法也一致，可在 `files`、`dirty`、`cycles` 相同时与逻辑变更结果对比。
+[`layer_apply.py`](layer_apply.py) 与 [`layer_apply.rs`](layer_apply.rs) 提供独立于 Starry 实现的可选 Linux 对照，固定对端提交为 `e581188f7756ead42b17369b010eaa0e7478a91a`。脚本在 `--parent` 下建立 `ff-sdk-` 临时目录和私有 `LAYERFS_ROOT`，由父进程调用同一份 Release 的 `layerfs` CLI 建立全新 home 并导入共享种子，随后启动常驻 Rust SDK 驱动进程，用 `branch.fork` 与 `file.apply` 完成全部计时轮次。计时完成后父进程通过 `project export` 导出分支并在计时外逐文件核验。脚本固定 1024 字节文件，没有 `--bytes` 参数。文件内容格式与 `--bytes 1024` 的逻辑变更一致，`content_sha256` 算法也一致，可在 `files`、`dirty`、`cycles` 相同时与逻辑变更结果对比。
 
-在 Linux 或 WSL 中准备匹配对端提交的 LayerFS 源码、Rust 工具链、Python 3 和本地 Linux 文件系统。脚本会直接调用 `rustc --edition=2021 -O` 编译驱动，并链接 `release/deps` 中的 `layerfs_api` 与 `layerfs_protocol` rlib，因此必须使用全新空的 Cargo target 目录完成 Release 构建，使这两种 rlib 各恰好存在一份。以下命令在 LayerFS 源码根和 FuFuReFS 仓库根依次执行。`--out` 必填且路径必须尚不存在，其父目录需要已存在。
+在 Linux 或 WSL 中准备匹配对端提交的 LayerFS 源码、Rust 工具链、Python 3 和本地 Linux 文件系统。脚本会直接调用 `rustc --edition=2021 -O` 编译驱动，并链接 `release/deps` 中的 `layerfs_api` 与 `layerfs_protocol` rlib，因此必须使用全新空的 Cargo target 目录完成 Release 构建，使这两种 rlib 各恰好存在一份。以下命令在 LayerFS 源码根和 Starry 仓库根依次执行。`--out` 必填且路径必须尚不存在，其父目录需要已存在。
 
 ```bash
 cd /path/to/layerfs
@@ -75,7 +75,7 @@ target=$(mktemp -d "$HOME/ff-file-XXXXXXXX") || exit 1
 cargo build --locked --offline --release --target-dir "$target" --bin layerfs --bin layerfs-daemon
 install -D "$target/release/layerfs-daemon" "$target/bundle/linux-$(uname -m)/layerfs-daemon"
 
-cd /path/to/FuFuReFS
+cd /path/to/Starry
 mkdir -p artifacts
 python3 benchmarks/WorkspaceReuse/layer_apply.py "$target/release" --parent "$target" --out artifacts/layer-sdk.csv
 python3 benchmarks/WorkspaceReuse/layer_apply.py "$target/release" --parent "$target" --dirty 100,10,1 --out artifacts/layer-sdk-reverse.csv
@@ -89,7 +89,7 @@ python3 benchmarks/WorkspaceReuse/compare_logical.py artifacts/siblings.csv arti
 
 - 轮次顺序为外层 `round` 从 1 到 `rounds`，内层按 `--dirty` 给定顺序。每个组合独立分叉 `r{round}-d{dirty}`，驱动每次都从 `main` 的同一初始提交出发并核对分叉头等于种子提交，`main` 保持初始提交不变。
 - 驱动每轮用 `file.apply` 写入前 `dirty` 个文件的全部内容，标签从 1 递增到 `cycles`，并断言提交变化、未保持不变且未合并。`branch_ms` 是 `branch.fork`，`first_edit_publish_ms` 是第一轮 `file.apply`，`next_edit_publish_ms` 是其余轮次之和，`total_ms` 从分叉前累计到末轮提交后，包含分叉和全部 `file.apply`。
-- 父进程的 `verify_ms` 独立于 `total_ms`，从驱动返回后开始，包含 `project export`、分支头与 `main` 头核对、导出目录逐文件字节校验以及删除导出目录。校验要求导出条目恰为 `files` 个文件加 `ceil(files / 100)` 个目录，没有符号链接，目录名与每个文件字节完全匹配预期，并按与 FuFuReFS 相同的拼接方式计算 `content_sha256`。
+- 父进程的 `verify_ms` 独立于 `total_ms`，从驱动返回后开始，包含 `project export`、分支头与 `main` 头核对、导出目录逐文件字节校验以及删除导出目录。校验要求导出条目恰为 `files` 个文件加 `ceil(files / 100)` 个目录，没有符号链接，目录名与每个文件字节完全匹配预期，并按与 Starry 相同的拼接方式计算 `content_sha256`。
 - CSV 列为 `round,dirty,files,cycles,branch_ms,first_edit_publish_ms,next_edit_publish_ms,total_ms,verify_ms,content_sha256,head`，每行核验通过后才写出。共享种子的 home 初始化与导入耗时只打印到 stderr。正常结束时脚本删除私有 Store 并核对 `store list` 为空，临时目录随后整体清理，失败时会终止仍存活的驱动进程。
 
 ## 同卷压力与共享小文件

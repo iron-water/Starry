@@ -1,6 +1,6 @@
 # StoreChecks 测量说明
 
-`benchmarks/StoreChecks` 是 `FuFuReFS.Store` 的独立验收检查器：既能验证正确性（分叉、发布、崩溃恢复、GC），也能在低默认负载下给出粗略的耗时曲线。它不是单元测试，也不做全量大工作负载。
+`benchmarks/StoreChecks` 是 `Starry.Store` 的独立验收检查器：既能验证正确性（分叉、发布、崩溃恢复、GC），也能在低默认负载下给出粗略的耗时曲线。它不是单元测试，也不做全量大工作负载。
 
 ## 入口
 
@@ -45,7 +45,7 @@ StoreChecks <command> <parent> [options]
 
 - 每个命令创建自己的 `<parent>/ff-storechecks-<command>-<guid>` 数据树。
 - 只有跑到结尾才删除，**检查项失败也照删**；只有异常逃逸或 `--keep` 才保证保留并打印路径，清理失败同样保留。
-- `<parent>` 必须已存在；卷根和含 `.git` / `FuFuReFS.sln` 的仓库根会被拒绝。
+- `<parent>` 必须已存在；卷根和含 `.git` / `Starry.sln` 的仓库根会被拒绝。
 - 不会触碰 `<parent>` 之外的内容，但请确保 `<parent>` 本身是空的或专属目录。
 
 ## 读数与判据
@@ -65,4 +65,4 @@ StoreChecks <command> <parent> [options]
 ## 限制
 
 - 各检查的实际判定条件见 `Program.cs`、`Support.cs` 与对应检查类。
-- 具体检查逻辑位于 `FuFuReFS.Store.Checks` 下的 `Smoke`、`PublishChecks`、`CrashChecks`、`CheckpointChecks`、`CreateChecks`、`LeaseChecks` 与 `Report`，本文件不重复其内部细节。
+- 具体检查逻辑位于 `Starry.Store.Checks` 下的 `Smoke`、`PublishChecks`、`CrashChecks`、`CheckpointChecks`、`CreateChecks`、`LeaseChecks` 与 `Report`，本文件不重复其内部细节。

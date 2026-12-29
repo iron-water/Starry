@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
-using FuFuReFS;
+using Starry;
 
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 CultureInfo.CurrentUICulture = CultureInfo.InvariantCulture;
@@ -38,12 +38,12 @@ if (mode == "consumer")
         throw new InvalidDataException("Unexpected Windows consumer parameters");
     route = args[6]; round = rounds;
     ReadWrite(parent);
-    if (route == "drive") Time("dispose", () => ReFS.DeleteDirectory(parent));
+    if (route == "drive") Time("dispose", () => Trees.DeleteDirectory(parent));
     return;
 }
 if (mode == "refs")
 {
-    if (!OperatingSystem.IsWindows() || !ReFS.Probe(parent).SupportsBlockCloning) throw new NotSupportedException(parent);
+    if (!OperatingSystem.IsWindows() || !Trees.Probe(parent).SupportsBlockCloning) throw new NotSupportedException(parent);
 }
 else if (mode != "layer" || !OperatingSystem.IsLinux() || args.Length != 9 || !File.Exists(args[6])) throw new ArgumentException();
 string token = Guid.NewGuid().ToString("N");
@@ -63,7 +63,7 @@ try
 }
 finally
 {
-    if (mode == "refs") ReFS.DeleteDirectory(root);
+    if (mode == "refs") Trees.DeleteDirectory(root);
     else if (finished)
     {
         if (args[7].Split(',').Contains("fuse")) Thread.Sleep(TimeSpan.FromSeconds(17));
@@ -148,26 +148,26 @@ void RunRefs()
     for (round = 1; !reuseOnly && round <= rounds; round++)
     {
         CloneReport report = default;
-        Time("ready", () => report = ReFS.CloneDirectory(src, work, opts), () => report);
+        Time("ready", () => report = Trees.CloneDirectory(src, work, opts), () => report);
         if (report.Files != count || report.CopiedBytes + report.ClonedBytes != (long)count * bytes ||
             File.GetLastWriteTimeUtc(Path.Combine(work, keys[^1])) != sourceTime) throw new InvalidDataException(report.ToString());
         ReadWrite(work);
         VerifyEditsRestored(src);
-        Time("dispose", () => ReFS.DeleteDirectory(work));
-        Time("subtree", () => ReFS.CloneDirectory(Path.Combine(src, "d00000"), work, opts));
+        Time("dispose", () => Trees.DeleteDirectory(work));
+        Time("subtree", () => Trees.CloneDirectory(Path.Combine(src, "d00000"), work, opts));
         CheckSubtree(work);
-        ReFS.DeleteDirectory(work);
+        Trees.DeleteDirectory(work);
     }
     // Prepared workspace, accounted separately from first creation.
     var tracked = opts with { Tracker = new() };
     SyncReport result = default; round = 0;
-    Time("prepare", () => result = ReFS.SyncDirectory(src, work, tracked), sync: () => result);
+    Time("prepare", () => result = Trees.SyncDirectory(src, work, tracked), sync: () => result);
     if (result.Files != count || tracked.Tracker.Cursor == null) throw new InvalidDataException(result.ToString());
     for (round = 1; round <= rounds; round++)
     {
         Time("reuseWrite", () => Write(work));
         CheckWrites(work);
-        Time("reset", () => result = ReFS.SyncDirectory(src, work, tracked), sync: () => result);
+        Time("reset", () => result = Trees.SyncDirectory(src, work, tracked), sync: () => result);
         if (result.Files != 100 || result.Tracking?.Incremental != true) throw new InvalidDataException(result.ToString());
         if (reuseOnly) Time("check100", () => VerifyEditsRestored(work));
         else VerifyEditsRestored(work);

@@ -1,5 +1,5 @@
 using System.Globalization;
-using FuFuReFS;
+using Starry;
 
 // E2: clone cost for real repositories, optional worktree and robocopy comparisons, a
 // SmallFileBytes/parallelism matrix, and a least-squares per-file cost fit. Source repositories
@@ -23,13 +23,13 @@ internal static class E2Clone
         int defaultWorkers = new CloneOptions().MaxParallelism;
 
         using var root = new PlanRoot(parent, "e2", keep);
-        var parentCaps = ReFS.Probe(root.FullPath);
+        var parentCaps = Trees.Probe(root.FullPath);
         if (!parentCaps.SupportsBlockCloning)
             throw new NotSupportedException("E2 requires --parent on a ReFS volume: " + (parentCaps.UnavailableReason ?? parentCaps.FileSystem));
         foreach (string repo in repos)
         {
             if (!Directory.Exists(repo)) throw new DirectoryNotFoundException("Repository not found: " + repo);
-            var caps = ReFS.Probe(repo);
+            var caps = Trees.Probe(repo);
             if (!caps.SupportsBlockCloning || caps.VolumeId == null || parentCaps.VolumeId == null ||
                 !string.Equals(caps.VolumeId, parentCaps.VolumeId, StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("Each repository must be on the same ReFS volume as --parent: " + repo);
@@ -68,20 +68,20 @@ internal static class E2Clone
             string error = "";
             try
             {
-                timing = Bench.Time(() => report = ReFS.CloneDirectory(repo, destination, options));
+                timing = Bench.Time(() => report = Trees.CloneDirectory(repo, destination, options));
             }
             catch (Exception e)
             {
                 error = e.GetType().Name + ": " + e.Message;
                 Console.Error.WriteLine($"{stage} clone failed: {error}");
             }
-            int mismatches = error.Length == 0 && sample.Length > 0 ? Trees.CompareContent(repo, destination, sample) : -1;
+            int mismatches = error.Length == 0 && sample.Length > 0 ? FixtureTrees.CompareContent(repo, destination, sample) : -1;
             Emit("refs", repo, index, stats, round, stage, options.MaxParallelism, options.SmallFileBytes,
                 timing, report, mismatches, error, addToFit);
             if (error.Length > 0) failed++;
             if (!keep)
             {
-                try { ReFS.DeleteDirectory(destination); }
+                try { Trees.DeleteDirectory(destination); }
                 catch (Exception e) { Console.Error.WriteLine("Cleanup failed for " + destination + ": " + e.Message); }
             }
         }
@@ -104,12 +104,12 @@ internal static class E2Clone
             try
             {
                 // The original repository stays untouched: worktree metadata is written into this copy.
-                ReFS.CloneDirectory(repo, origin, new CloneOptions { Mode = CloneMode.RequireBlockClone, MaxParallelism = defaultWorkers });
+                Trees.CloneDirectory(repo, origin, new CloneOptions { Mode = CloneMode.RequireBlockClone, MaxParallelism = defaultWorkers });
                 string command = $"git -C {Commands.Quote(origin)} worktree add --detach {Commands.Quote(destination)} HEAD";
                 timing = Bench.Time(() => error = RunChecked(command, root.FullPath, log, timeout));
                 if (error.Length == 0)
                 {
-                    stats = Trees.Count(destination);
+                    stats = FixtureTrees.Count(destination);
                     string remove = $"git -C {Commands.Quote(origin)} worktree remove --force {Commands.Quote(destination)}";
                     RunChecked(remove, root.FullPath, log + ".remove", timeout);
                 }
@@ -122,8 +122,8 @@ internal static class E2Clone
             if (error.Length > 0) failed++;
             if (!keep)
             {
-                try { ReFS.DeleteDirectory(destination); } catch (IOException) { }
-                try { ReFS.DeleteDirectory(origin); } catch (IOException) { }
+                try { Trees.DeleteDirectory(destination); } catch (IOException) { }
+                try { Trees.DeleteDirectory(origin); } catch (IOException) { }
             }
         }
 
@@ -154,24 +154,24 @@ internal static class E2Clone
                 return;
             }
             bool success = result.ExitCode is >= 0 and < 8 && !result.TimedOut;
-            TreeStats stats = success ? Trees.Count(destination) : default;
+            TreeStats stats = success ? FixtureTrees.Count(destination) : default;
             int mismatches = success && verifySample > 0
-                ? Trees.CompareContent(repo, destination, Trees.Sample(repo, verifySample))
+                ? FixtureTrees.CompareContent(repo, destination, FixtureTrees.Sample(repo, verifySample))
                 : -1;
             Emit("robocopy", repo, index, stats, 0, "mirror", 0, 0, timing, default, mismatches,
                 success ? "" : $"exit {result.ExitCode}; see {result.LogPath}", false);
             if (!success) failed++;
             if (!keep)
             {
-                try { ReFS.DeleteDirectory(destination); } catch (IOException) { }
+                try { Trees.DeleteDirectory(destination); } catch (IOException) { }
             }
         }
 
         for (int index = 0; index < repos.Length; index++)
         {
             string repo = repos[index];
-            TreeStats stats = Trees.Count(repo);
-            string[] sample = Trees.Sample(repo, verifySample);
+            TreeStats stats = FixtureTrees.Count(repo);
+            string[] sample = FixtureTrees.Sample(repo, verifySample);
             Console.Error.WriteLine($"E2 [{index}] {repo}: files={stats.Files} dirs={stats.Directories} bytes={stats.Bytes}");
             for (int round = 1; round <= rounds; round++)
             {

@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace FuFuReFS.Store.Checks;
+namespace Starry.Store.Checks;
 
 /// <summary>Delta checkpoint curve: each step changes a fixed number of files and checkpoints once.</summary>
 internal static class CheckpointChecks

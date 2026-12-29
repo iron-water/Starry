@@ -139,7 +139,7 @@ def fr1_reads(row):
 
 
 def diagnostics(out, receipts):
-    """Expand FuFuReFS receipts only. Older runs cannot supply the split or Store counters."""
+    """Expand Starry receipts only. Older runs cannot supply the split or Store counters."""
     commits, phases, reads = [], [], []
     seen = set()
     budget = None
@@ -193,13 +193,13 @@ def diagnostics(out, receipts):
             phases.append(dict(case=key[0], size=key[1], **sample))
         if row.get('fr1') is not None:
             reads.extend(fr1_reads(row))
-    require(seen, 'No FuFuReFS receipts')
+    require(seen, 'No Starry receipts')
     out.mkdir(parents=True, exist_ok=True)
     write(out / 'commits.csv', commits, COMMIT_FIELDS)
     write(out / 'phases.csv', phases, PHASE_FIELDS)
     if reads:
         write(out / 'fr1.csv', reads)
-    print(f'FuFuReFS diagnostics: {len(commits)} commits, {len(phases)} Store phases')
+    print(f'Starry diagnostics: {len(commits)} commits, {len(phases)} Store phases')
 
 
 def main():
@@ -248,7 +248,7 @@ def main():
         if data['fufu_total_ms'] == data['layer_total_ms']:
             data['faster'] = 'tie'
         else:
-            data['faster'] = 'LayerFS' if data['fufu_total_ms'] > data['layer_total_ms'] else 'FuFuReFS'
+            data['faster'] = 'LayerFS' if data['fufu_total_ms'] > data['layer_total_ms'] else 'Starry'
         counters = b['cycles']
         data['fufu_incremental'] = sum(c['incremental'] for c in counters) if counters else None
         data['fufu_hashed'] = sum(c['hashedFiles'] for c in counters) if counters else None

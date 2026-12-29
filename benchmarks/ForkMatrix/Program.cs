@@ -1,5 +1,5 @@
 using System.Globalization;
-using FuFuReFS.ForkMatrix;
+using Starry.ForkMatrix;
 
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 CultureInfo.CurrentUICulture = CultureInfo.InvariantCulture;
@@ -23,7 +23,7 @@ static void Usage()
 {
     Console.WriteLine("Usage: ForkMatrix <parent> [options]");
     Console.WriteLine();
-    Console.WriteLine("Small-scale fork/checkpoint parameter matrix for FuFuReFS.Store. For every candidate");
+    Console.WriteLine("Small-scale fork/checkpoint parameter matrix for Starry.Store. For every candidate");
     Console.WriteLine("concurrency it forks and checkpoints each tree shape in a fresh store, selects the");
     Console.WriteLine("lowest median total, then independently verifies the selected candidate with a");
     Console.WriteLine("fresh source and store. Only existing SnapshotStore.Fork and Workspace.Checkpoint");

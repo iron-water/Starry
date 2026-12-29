@@ -1,5 +1,5 @@
 using System.Globalization;
-using FuFuReFS.FollowUp;
+using Starry.FollowUp;
 
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 CultureInfo.CurrentUICulture = CultureInfo.InvariantCulture;
@@ -23,7 +23,7 @@ static void Usage()
 {
     Console.WriteLine("Usage: FollowUp <command> <parent> [options]");
     Console.WriteLine();
-    Console.WriteLine("Follow-up probes for FuFuReFS.Store. Every command creates its own");
+    Console.WriteLine("Follow-up probes for Starry.Store. Every command creates its own");
     Console.WriteLine("<parent>/ff-followup-<command>-<guid> tree, uses tiny deterministic files by default,");
     Console.WriteLine("checks content with SHA-256 and deletes its tree on completion (--keep retains it).");
     Console.WriteLine();
@@ -59,9 +59,9 @@ static void Usage()
     Console.WriteLine("  --keep             keep the isolated data tree for inspection");
     Console.WriteLine();
     Console.WriteLine("Build against another checkout with the MSBuild property:");
-    Console.WriteLine("  -p:FuFuReFSSourceRoot=<checkout>\\src");
+    Console.WriteLine("  -p:StarrySourceRoot=<checkout>\\src");
     Console.WriteLine("For example the e31ecff baseline:");
-    Console.WriteLine("  dotnet build benchmarks\\FollowUp\\FollowUp.csproj -c Release -p:FuFuReFSSourceRoot=C:\\checkouts\\FuFuReFS-e31ecff\\src");
+    Console.WriteLine("  dotnet build benchmarks\\FollowUp\\FollowUp.csproj -c Release -p:StarrySourceRoot=C:\\checkouts\\Starry-e31ecff\\src");
 }
 
 internal static class Commands

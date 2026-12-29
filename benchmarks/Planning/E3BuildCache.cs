@@ -1,6 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
-using FuFuReFS;
+using Starry;
 
 // E3: build-cache behaviour across path changes. The user's source and command are never touched
 // in place: every build runs inside a private ReFS clone below the planning root. Stages are:
@@ -33,7 +33,7 @@ internal static class E3BuildCache
         }
 
         using var root = new PlanRoot(parent, "e3", keep);
-        var caps = ReFS.Probe(root.FullPath);
+        var caps = Trees.Probe(root.FullPath);
         if (!caps.SupportsBlockCloning)
             throw new NotSupportedException("E3 requires --parent on a ReFS volume: " + (caps.UnavailableReason ?? caps.FileSystem));
 
@@ -55,7 +55,7 @@ internal static class E3BuildCache
         {
             // The first copy may cross volumes if the source is elsewhere; subsequent workspaces are
             // cloned from this ReFS-resident template and therefore use block cloning.
-            templateTiming = Bench.Time(() => templateReport = ReFS.CloneDirectory(source, template,
+            templateTiming = Bench.Time(() => templateReport = Trees.CloneDirectory(source, template,
                 cloneOptions with { Mode = CloneMode.Auto, Exclude = excludes }));
         }
         catch (Exception e)
@@ -63,8 +63,8 @@ internal static class E3BuildCache
             Csv.Write("template-copy", template, "", "", "", "", "", "", "", "", "", e.GetType().Name + ": " + e.Message);
             throw;
         }
-        TreeStats stats = Trees.Count(template);
-        string[] sample = Trees.Sample(template, sampleCount);
+        TreeStats stats = FixtureTrees.Count(template);
+        string[] sample = FixtureTrees.Sample(template, sampleCount);
         Console.Error.WriteLine($"E3: template copied from {source}: files={stats.Files} dirs={stats.Directories} " +
             $"bytes={stats.Bytes} cloned={templateReport.ClonedBytes} copied={templateReport.CopiedBytes}");
         Csv.Write("template-copy", template, templateTiming.Ms, templateTiming.AllocatedBytes,
@@ -72,7 +72,7 @@ internal static class E3BuildCache
 
         void EmitClone(string stage, string path, BenchTime timing, CloneReport report)
         {
-            int mismatches = sample.Length > 0 ? Trees.CompareMetadata(template, path, sample) : 0;
+            int mismatches = sample.Length > 0 ? FixtureTrees.CompareMetadata(template, path, sample) : 0;
             Csv.Write(stage, path, timing.Ms, timing.AllocatedBytes, report.ClonedBytes, report.CopiedBytes,
                 "", "", "", "", mismatches, "");
         }
@@ -84,7 +84,7 @@ internal static class E3BuildCache
             string? error = null;
             try
             {
-                timing = Bench.Time(() => report = ReFS.CloneDirectory(from, to, cloneOptions));
+                timing = Bench.Time(() => report = Trees.CloneDirectory(from, to, cloneOptions));
             }
             catch (Exception e)
             {
@@ -110,7 +110,7 @@ internal static class E3BuildCache
                 failed++;
                 return 1;
             }
-            int mismatches = sample.Length > 0 ? Trees.CompareMetadata(template, work, sample) : 0;
+            int mismatches = sample.Length > 0 ? FixtureTrees.CompareMetadata(template, work, sample) : 0;
             string hit = hitRegex is null ? "" : hitRegex.IsMatch(result.Output) ? "true" : "false";
             Csv.Write(stage, work, timing.Ms, timing.AllocatedBytes, "", "", result.ExitCode, result.Lines,
                 hit, result.TimedOut, mismatches, result.LogPath);
@@ -139,7 +139,7 @@ internal static class E3BuildCache
         Clone(template, stage, "staged-workspace-copy");
         RunStage("staged-cold", stage);
         BenchTime moveTiming = Bench.Time(() => Directory.Move(stage, final));
-        int moveMismatches = sample.Length > 0 ? Trees.CompareMetadata(template, final, sample) : 0;
+        int moveMismatches = sample.Length > 0 ? FixtureTrees.CompareMetadata(template, final, sample) : 0;
         Csv.Write("staged-move", final, moveTiming.Ms, moveTiming.AllocatedBytes, "", "", "", "", "", "",
             moveMismatches, "");
         RunStage("staged-moved", final);

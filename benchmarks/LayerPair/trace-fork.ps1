@@ -485,7 +485,7 @@ $wprpXml = @"
 $keywordXml
       </Keywords>$stacksXml
     </SystemProvider>
-    <Profile Id="FuFuForkTrace.Verbose.File" Name="FuFuForkTrace" Description="FuFuReFS short-window fork diagnosis" LoggingMode="File" DetailLevel="Verbose">
+    <Profile Id="FuFuForkTrace.Verbose.File" Name="FuFuForkTrace" Description="Starry short-window fork diagnosis" LoggingMode="File" DetailLevel="Verbose">
       <Collectors>
         <SystemCollectorId Value="FF_System_Collector">
           <SystemProviderId Value="FF_System_Provider" />
@@ -1065,7 +1065,7 @@ public static class FufuForkTraceAggregator
     {
         CultureInfo inv = CultureInfo.InvariantCulture;
         StringBuilder sb = new StringBuilder();
-        sb.AppendLine("FufuReFS trace-fork aggregation");
+        sb.AppendLine("Starry trace-fork aggregation");
         sb.AppendLine("events_file: " + csvPath);
         sb.AppendLine("out_dir: " + outDir);
         sb.AppendLine("rows: " + rows.ToString(inv) + " (fileio rows: " + fileIoRows.ToString(inv) + "), timestamps_us: " +
@@ -1593,7 +1593,7 @@ finally {
     }
     # 9d. 写明 README 与最终元数据
     $readme = @(
-        'FuFuReFS trace-fork 短窗口诊断输出',
+        'Starry trace-fork 短窗口诊断输出',
         '',
         '文件：',
         '  fufu-fork.etl          WPR 单一实例录制的 ETL（含本机路径/用户名，只留本机 artifacts/）',

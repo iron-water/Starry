@@ -2,8 +2,8 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
-using FuFuReFS;
-using FuFuReFS.Store;
+using Starry;
+using Starry.Store;
 
 namespace WorkspaceReuse;
 
@@ -49,7 +49,7 @@ internal static class LogicalChanges
             dirty.Any(d => d < 1 || d > files) || dirty.Distinct().Count() != dirty.Length || arms.Length == 0 ||
             arms.Any(a => a is not ("cold" or "fixed" or "live" or "logical" or "shared")) || arms.Distinct().Count() != arms.Length)
             throw new ArgumentException(Usage);
-        if (!ReFS.Probe(args[0]).SupportsBlockCloning) throw new ArgumentException("Supply a ReFS parent");
+        if (!Trees.Probe(args[0]).SupportsBlockCloning) throw new ArgumentException("Supply a ReFS parent");
         if (output != null) Directory.CreateDirectory(Path.GetDirectoryName(output)!);
         using var csv = output == null ? null : new StreamWriter(new FileStream(output, FileMode.CreateNew, FileAccess.Write));
         void Emit(string row) { Console.WriteLine(row); csv?.WriteLine(row); csv?.Flush(); }
@@ -128,7 +128,7 @@ internal static class LogicalChanges
             }
             return 0;
         }
-        finally { ReFS.DeleteDirectory(root); }
+        finally { Trees.DeleteDirectory(root); }
     }
 
     // UTF-8 compatible with LayerFS file.apply. The caller pre-fills the rest with ASCII x.
@@ -141,7 +141,7 @@ internal static class LogicalChanges
     {
         var head = store.Head(branch);
         using var ws = store.Fork(head, Path.Combine(root, "verify"));
-        var actual = ReFS.CaptureManifest(ws.Root, hashContents: true);
+        var actual = Trees.CaptureManifest(ws.Root, hashContents: true);
         if (StoreVerification.DiskRoot(ws.Root, actual) != store.Manifest(head).RootHash || actual.FileCount != files || actual.LinkCount != 0 ||
             actual.DirectoryCount != (files + 99L) / 100 || actual.LogicalBytes != (long)files * bytes)
             throw new InvalidDataException("Published manifest and final files disagree.");

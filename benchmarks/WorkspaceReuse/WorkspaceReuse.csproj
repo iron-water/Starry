@@ -7,6 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../StoreVerification.cs" />
-    <ProjectReference Include="../../src/FuFuReFS.Store/FuFuReFS.Store.csproj" />
+    <ProjectReference Include="../../src/Starry.Store/Starry.Store.csproj" />
   </ItemGroup>
 </Project>

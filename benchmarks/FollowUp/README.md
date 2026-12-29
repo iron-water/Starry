@@ -2,8 +2,8 @@
 
 完整工作区的配对样本和测量条件见 [LayerPair](../LayerPair/README.md)。
 
-`benchmarks/FollowUp` 是独立的 .NET 11 控制台探针，只通过 `ProjectReference` 引用 `FuFuReFS.Store`
-（连带 `FuFuReFS`），没有其它依赖，也没有加入 `FuFuReFS.sln`。它复查四类后续问题：
+`benchmarks/FollowUp` 是独立的 .NET 11 控制台探针，只通过 `ProjectReference` 引用 `Starry.Store`
+（连带 `Starry`），没有其它依赖，也没有加入 `Starry.sln`。它复查四类后续问题：
 
 1. **checkpoints**：分别执行 `mkdir`、改写一个文件、改名含 100 个文件的目录，记录 `Checkpoint` 耗时、
    `Incremental`、`ChangedPaths`、`JournalRecords`、回退原因，以及 hash 计数（`hashed` / `reused` /
@@ -18,7 +18,7 @@
 - .NET 11 SDK。
 - 一个已存在、专用的父目录；建议放在 ReFS / Dev Drive 上（才有块克隆和 USN 增量）。NTFS 也能跑，
   但 `Incremental` 通常为 false，会走全扫描回退。
-- 父目录不能是驱动器根，也不能是含 `.git` 目录或 `FuFuReFS.sln` 的仓库根；这两类会被直接拒绝。
+- 父目录不能是驱动器根，也不能是含 `.git` 目录或 `Starry.sln` 的仓库根；这两类会被直接拒绝。
 - 不要求管理员：只读取 USN 日志，日志不可用时回退到全扫描。
 
 ## 构建
@@ -188,8 +188,7 @@ dotnet run --project benchmarks\FollowUp\FollowUp.csproj -c Release --no-build -
 
 ## stream
 
-只在新源码下存在（源码根含 `FuFuReFS.Store/StreamingMerge.cs`，即定义了 `STREAM_MERGE`）；对 e31ecff 构建时
-没有该子命令。1 MiB 与 100 MiB 必须**分别在独立进程**中运行：峰值工作集和分配字节是进程级读数。
+只在新源码下存在（源码根含 `Starry.Store/StreamingMerge.cs`，即定义了 `STREAM_MERGE`）；改名前的 FuFuReFS 快照（如 `e31ecff`，目录为 `FuFuReFS.Store`）没有该子命令，且其目录/命名空间与当前 `StarrySourceRoot` 不兼容。1 MiB 与 100 MiB 必须**分别在独立进程**中运行：峰值工作集和分配字节是进程级读数。
 
 ```powershell
 dotnet run --project benchmarks\FollowUp\FollowUp.csproj -c Release --no-build -- stream D:\ff-followup --mib 1 > stream-1.csv
@@ -236,28 +235,36 @@ Import-Csv current-checkpoints.csv |
 - 每个命令只操作 `<parent>/ff-followup-<command>-<guid12>` 子树，不会触碰 `<parent>` 之外的内容
   （仍不要把父目录指向重要数据）。
 - 种子内容固定，`info,seed` 行给出基础文件树的 SHA-256 摘要。
-- 对照 Store v3 清单时，磁盘和代内内容均按实际长度验证：小于 1 MiB 使用整文件 SHA-256，达到 1 MiB 使用固定块 Merkle 根。通过 `FuFuReFSSourceRoot` 指向旧版源码时仍按旧版平坦摘要验证。外部种子、合并结果及改名目录的聚合摘要保持原 SHA-256 口径。
+- 对照 Store v3 清单时，磁盘和代内内容均按实际长度验证：小于 1 MiB 使用整文件 SHA-256，达到 1 MiB 使用固定块 Merkle 根。通过 `StarrySourceRoot` 指向更早的 Starry 源码时仍按当时源码的摘要口径验证（缺 `PayloadHash.cs` 即 `STORE_V3` 未定义时用旧版平坦摘要）。外部种子、合并结果及改名目录的聚合摘要保持原 SHA-256 口径。
 - 正常结束递归删除隔离目录（先清除只读属性，最多重试 10 次）；传 `--keep` 或中途抛异常时保留目录，
   并把路径打到 stderr，需要手工清理。
 
-## 对照 e31ecff 旧源码
+## 对照另一份 Starry 源码（含 e31ecff 历史边界）
 
-`FollowUp.csproj` 用 `FuFuReFSSourceRoot` 决定引用哪套 `src`：
+`FollowUp.csproj` 用 `StarrySourceRoot` 决定引用哪套 `src`：
 
 - 默认是本工作树的 `..\..\src`；
-- 覆写值是包含 `FuFuReFS.Store` 的 `src` 目录（建议绝对路径）；
-- 引用 `FuFuReFS.Store.csproj`，它会继续使用同一份 `FuFuReFS.csproj`；
-- 当 `$(FuFuReFSSourceRoot)\FuFuReFS.Store\StreamingMerge.cs` 存在时定义 `STREAM_MERGE`，它决定
-  `stream` 子命令、`hashed/reused/scannedDirs` 和 `advanced/advanceFailed` 是否参与编译。
+- 覆写值是包含 `Starry.Store` 的 `src` 目录（建议绝对路径）；
+- 引用 `Starry.Store.csproj`，它会继续使用同一份 `Starry.csproj`；
+- 当 `$(StarrySourceRoot)/Starry.Store/StreamingMerge.cs` 存在时定义 `STREAM_MERGE`，它决定
+  `stream` 子命令、`hashed/reused/scannedDirs` 和 `advanced/advanceFailed` 是否参与编译；
+  同目录 `PayloadHash.cs` 存在时定义 `STORE_V3`。
 
-先为 e31ecff 建独立 worktree（不要在当前工作树切提交）：
+`StarrySourceRoot` 只能指向改名后的源码树（目录与项目名均为 `Starry*`）。历史对照边界：
+
+- 改名前的 `e31ecff` 快照属于 FuFuReFS 0.2（目录 `src/FuFuReFS*`、命名空间 `FuFuReFS`、类 `ReFS`），
+  不能直接作为当前探针的 `StarrySourceRoot`，也不应当只改目录名后链接；当年与它对照的 CSV 是历史记录。
+- 若要复现当年的新旧对照，请在旧源码（例如 `git worktree add --detach <目录> e31ecff`）上直接使用
+  当时的 `benchmarks/FollowUp` 源码与项目文件；若只关心改名本身，可按阶段 0 的改名规则（仅品牌名）
+  为旧源码建一份 Starry 副本再作覆写，并注明它不是原装快照。
+
+示例（覆写值换成另一份 Starry 源码检出）：
 
 ```powershell
-$baseline = Join-Path (Split-Path -Parent (Get-Location).Path) 'FuFuReFS-e31ecff'
-git worktree add --detach $baseline e31ecff
+$baseline = 'D:\checkouts\Starry-baseline'
 $baselineSrc = Join-Path $baseline 'src'
-dotnet msbuild benchmarks\FollowUp\FollowUp.csproj -getProperty:FuFuReFSSourceRoot
-dotnet msbuild benchmarks\FollowUp\FollowUp.csproj -getProperty:FuFuReFSSourceRoot "-p:FuFuReFSSourceRoot=$baselineSrc"
+dotnet msbuild benchmarks\FollowUp\FollowUp.csproj -getProperty:StarrySourceRoot
+dotnet msbuild benchmarks\FollowUp\FollowUp.csproj -getProperty:StarrySourceRoot "-p:StarrySourceRoot=$baselineSrc"
 ```
 
 两次构建共用 `bin/` / `obj/`，必须**构建 → 运行 → 保存 CSV** 串行执行；`--no-build` 只保证跑紧邻的上一次构建。
@@ -269,21 +276,20 @@ dotnet run --project benchmarks\FollowUp\FollowUp.csproj -c Release --no-build -
 dotnet run --project benchmarks\FollowUp\FollowUp.csproj -c Release --no-build -- warm D:\ff-followup > current-warm.csv
 dotnet run --project benchmarks\FollowUp\FollowUp.csproj -c Release --no-build -- merge D:\ff-followup > current-merge.csv
 
-# e31ecff 旧源码
-dotnet build benchmarks\FollowUp\FollowUp.csproj -c Release "-p:FuFuReFSSourceRoot=$baselineSrc"
-dotnet run --project benchmarks\FollowUp\FollowUp.csproj -c Release --no-build -- checkpoints D:\ff-followup > e31ecff-checkpoints.csv
-dotnet run --project benchmarks\FollowUp\FollowUp.csproj -c Release --no-build -- warm D:\ff-followup > e31ecff-warm.csv
-dotnet run --project benchmarks\FollowUp\FollowUp.csproj -c Release --no-build -- merge D:\ff-followup > e31ecff-merge.csv
+# 对照源码（另一套 Starry 检出）
+dotnet build benchmarks\FollowUp\FollowUp.csproj -c Release "-p:StarrySourceRoot=$baselineSrc"
+dotnet run --project benchmarks\FollowUp\FollowUp.csproj -c Release --no-build -- checkpoints D:\ff-followup > baseline-checkpoints.csv
+dotnet run --project benchmarks\FollowUp\FollowUp.csproj -c Release --no-build -- warm D:\ff-followup > baseline-warm.csv
+dotnet run --project benchmarks\FollowUp\FollowUp.csproj -c Release --no-build -- merge D:\ff-followup > baseline-merge.csv
 ```
 
 注意：
 
-- 旧源码没有 `stream` 子命令，传入会按未知命令失败；这是编译期差异，不是运行失败。
-- 旧源码的 `checkpoint` `detail` 无 `hashed/reused/scannedDirs`，warm 汇总无 `advanced/advanceFailed`，
-  merge 走内存 `MergeInput`/`MergeOutput`。字段缺失属于源码差异，比较时按同名字段对齐。
+- 对照源码若缺少 `StreamingMerge.cs`（即 `STREAM_MERGE` 未定义），没有 `stream` 子命令，传入会按未知命令失败；这是编译期差异，不是运行失败。
+- 对照源码若无 `PayloadHash.cs`（`STORE_V3` 未定义），`checkpoint` 的 `detail` 无 `hashed/reused/scannedDirs`，warm 汇总无 `advanced/advanceFailed`，merge 走内存 `MergeInput`/`MergeOutput`。字段缺失属于源码差异，比较时按同名字段对齐。
 - `checkpoints` / `warm` / `merge` 每次运行都有 `info,build`（程序集路径、构建时间、版本、.NET/OS/CPU 数）与
   `info,volume`（文件系统、块克隆能力、簇大小），对比前先确认两行一致；`stream` 没有这两行。
-- 旧 worktree 的 `obj/` 会被这次构建写入；worktree 本身可随时删除。
+- 覆写源码的 `obj/` 会被这次构建写入；临时检出可随时删除。
 - 关键对比字段：checkpoints 看 `incremental` / `journalRecords` / `hashed` / `reused` / `ms`；warm 看
   `coldRatio` / `avgWarmMs` / `avgDirectMs` / `counterCold` / `advanced`；merge 看两个 `count` 行是否保持 2/2。
 
@@ -291,7 +297,7 @@ dotnet run --project benchmarks\FollowUp\FollowUp.csproj -c Release --no-build -
 
 | 文件 | 内容 |
 | --- | --- |
-| `FollowUp.csproj` | net11.0 控制台，`ProjectReference` 支持 `FuFuReFSSourceRoot` 覆写与 `STREAM_MERGE` 开关 |
+| `FollowUp.csproj` | net11.0 控制台，`ProjectReference` 支持 `StarrySourceRoot` 覆写与 `STREAM_MERGE` 开关 |
 | `Program.cs` | 命令分发、用法和退出码 |
 | `Support.cs` | CSV 报告、选项解析、隔离目录、种子数据、SHA-256 校验、构建/卷信息 |
 | `CheckpointScenarios.cs` | `checkpoints` 命令 |

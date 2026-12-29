@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace FuFuReFS.Store.Checks;
+namespace Starry.Store.Checks;
 
 /// <summary>Smallest round trip: initialize, fork, checkpoint, reopen, publish, reject stale, restore, GC, reopen store.</summary>
 internal static class Smoke

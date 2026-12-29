@@ -1,8 +1,8 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
-using FuFuReFS;
-using FuFuReFS.Store;
+using Starry;
+using Starry.Store;
 
 namespace StoreScale;
 
@@ -39,14 +39,14 @@ internal static class Program
         try
         {
             using (var owner = new FileStream(Path.Combine(root, "owner.marker"), FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                owner.Write("FuFuReFS StoreScale\n"u8);
+                owner.Write("Starry StoreScale\n"u8);
             code = await RunAsync(root, files, rounds);
         }
         catch (Exception error) { Console.Error.WriteLine("StoreScale failed: " + error); code = 1; }
         finally
         {
             // Only the directory created above is removed. Siblings and --root itself stay untouched.
-            try { ReFS.DeleteDirectory(root); }
+            try { Trees.DeleteDirectory(root); }
             catch (Exception error) { Console.Error.WriteLine("StoreScale cleanup failed for " + root + ": " + error.Message); code = 1; }
         }
         return code;
@@ -91,7 +91,7 @@ internal static class Program
     private static async Task<int> RunAsync(string root, int files, int rounds)
     {
         var options = StoreStress.Configure("STORE_SCALE_WORKERS", out _);
-        var caps = ReFS.Probe(root);
+        var caps = Trees.Probe(root);
         string fs = caps.FileSystem ?? "unknown";
         string changed = Workload.RelativeName(files / 2);
         var meta = new Metadata(files, Workload.DirectoryCount(files), fs, caps.SupportsBlockCloning, changed);
@@ -101,7 +101,7 @@ internal static class Program
         var populate = Stopwatch.StartNew();
         Workload.Populate(source, files);
         double populateMs = populate.Elapsed.TotalMilliseconds;
-        string sourceRoot = ReFS.CaptureManifest(source, hashContents: true).RootHash;
+        string sourceRoot = Trees.CaptureManifest(source, hashContents: true).RootHash;
         Console.Error.WriteLine($"StoreScale root={root} fs={fs} block_clone={caps.SupportsBlockCloning} cluster={caps.ClusterBytes} " +
             $"files={files} dirs={meta.Dirs} file_bytes={Workload.FileBytes} changed={changed} rounds={rounds} " +
             $"populate_ms={populateMs:F3} source_root={sourceRoot}");
@@ -122,7 +122,7 @@ internal static class Program
             Console.WriteLine(meta.Line(round.ToString(CultureInfo.InvariantCulture), row));
             Console.Out.Flush();
             // Remove only this round's own directory; the shared source stays for the remaining rounds.
-            ReFS.DeleteDirectory(Workload.RoundDirectory(root, round));
+            Trees.DeleteDirectory(Workload.RoundDirectory(root, round));
         }
         Console.WriteLine(meta.Line("median", Row.Median(rows)));
         return 0;

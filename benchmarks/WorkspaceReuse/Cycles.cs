@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
-using FuFuReFS;
-using FuFuReFS.Store;
+using Starry;
+using Starry.Store;
 
 namespace WorkspaceReuse;
 
@@ -42,7 +42,7 @@ internal static class Cycles
             modes.Any(m => m is not ("discard" or "publish" or "namespace" or "rename" or "clean")))
             throw new ArgumentException("Invalid cycle settings");
         if (modes.Length > 1 && modes.Contains("rename")) throw new ArgumentException("Run rename separately: its fixture has one additional directory level.");
-        if (!ReFS.Probe(args[0]).SupportsBlockCloning) throw new ArgumentException("Supply a ReFS parent");
+        if (!Trees.Probe(args[0]).SupportsBlockCloning) throw new ArgumentException("Supply a ReFS parent");
         if (output != null) Directory.CreateDirectory(Path.GetDirectoryName(output)!);
         using var csv = output == null ? null : new StreamWriter(new FileStream(output, FileMode.CreateNew, FileAccess.Write));
         void Emit(string row) { Console.WriteLine(row); csv?.WriteLine(row); csv?.Flush(); }
@@ -80,7 +80,7 @@ internal static class Cycles
             }
             return 0;
         }
-        finally { ReFS.DeleteDirectory(root); }
+        finally { Trees.DeleteDirectory(root); }
     }
 
     private static string Name(string root, int i) => Path.Combine(root, $"d{i / 100}", $"f{i}");

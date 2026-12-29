@@ -14,8 +14,8 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '11.0.x'
-      - run: dotnet build FuFuReFS.sln -c Release -warnaserror
-      - run: dotnet run --project tests/FuFuReFS.Tests --no-build -c Release
-      - run: dotnet run --project tests/FuFuReFS.Store.Tests --no-build -c Release
-      - run: dotnet pack src/FuFuReFS --no-build -c Release -o artifacts
-      - run: dotnet pack src/FuFuReFS.Store --no-build -c Release -o artifacts
+      - run: dotnet build Starry.sln -c Release -warnaserror
+      - run: dotnet run --project tests/Starry.Tests --no-build -c Release
+      - run: dotnet run --project tests/Starry.Store.Tests --no-build -c Release
+      - run: dotnet pack src/Starry --no-build -c Release -o artifacts
+      - run: dotnet pack src/Starry.Store --no-build -c Release -o artifacts

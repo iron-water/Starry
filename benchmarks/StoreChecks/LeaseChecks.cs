@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace FuFuReFS.Store.Checks;
+namespace Starry.Store.Checks;
 
 /// <summary>A live workspace lease must keep its base generation usable while GC runs against active churn.</summary>
 internal static class LeaseChecks

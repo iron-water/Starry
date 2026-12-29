@@ -1,6 +1,6 @@
 using System.Diagnostics;
-using FuFuReFS;
-using FuFuReFS.Store;
+using Starry;
+using Starry.Store;
 
 namespace WorkspaceReuse;
 
@@ -8,7 +8,7 @@ internal static class Deferred
 {
     internal static async Task<int> Run(string[] args)
     {
-        if (args.Length != 3 || !ReFS.Probe(args[0]).SupportsBlockCloning ||
+        if (args.Length != 3 || !Trees.Probe(args[0]).SupportsBlockCloning ||
             !int.TryParse(args[1], out int files) || files is < 100 or > 100_000 ||
             !int.TryParse(args[2], out int rounds) || rounds is < 1 or > 10)
             throw new ArgumentException("--deferred <ReFS parent> <files> <rounds>");
@@ -25,7 +25,7 @@ internal static class Deferred
                 BitConverter.TryWriteBytes(bytes, i);
                 File.WriteAllBytes(file, bytes);
             }
-            string input = ReFS.CaptureManifest(src, true).RootHash;
+            string input = Trees.CaptureManifest(src, true).RootHash;
             var basis = SnapshotStore.Open(Path.Combine(root, "db"));
             var seed = basis.Initialize("main", src);
             int[] batches = [0, 64, 256, 1024];
@@ -48,14 +48,14 @@ internal static class Deferred
                 double requested = Elapsed();
                 if (await ws.GetExecutionRootAsync() != work || ws.PendingFiles != 0) throw new InvalidDataException("Execution barrier");
                 double ready = Elapsed();
-                if (ReFS.CaptureManifest(work, true).RootHash != input) throw new InvalidDataException("Full tree");
+                if (Trees.CaptureManifest(work, true).RootHash != input) throw new InvalidDataException("Full tree");
                 double verify = Elapsed() - ready;
                 double edit = Elapsed();
                 File.AppendAllText(Path.Combine(work, Name(0)), "edit");
                 var cp = ws.Checkpoint();
                 double commit = Elapsed() - edit;
                 double check = Elapsed();
-                if (cp.ChangedPaths != 1 || ReFS.CaptureManifest(work, true).RootHash != basis.Manifest(cp.Id).RootHash)
+                if (cp.ChangedPaths != 1 || Trees.CaptureManifest(work, true).RootHash != basis.Manifest(cp.Id).RootHash)
                     throw new InvalidDataException("Checkpoint");
                 verify += Elapsed() - check;
                 double release = Elapsed();
@@ -66,6 +66,6 @@ internal static class Deferred
             }
             return 0;
         }
-        finally { ReFS.DeleteDirectory(root); }
+        finally { Trees.DeleteDirectory(root); }
     }
 }

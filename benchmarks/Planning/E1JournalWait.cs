@@ -1,7 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using FuFuReFS;
+using Starry;
 using Microsoft.Win32.SafeHandles;
 
 // Optional E1 experiment. Mirror ChangeJournal's synchronous handles, without changing journal settings.
@@ -15,7 +15,7 @@ internal static class E1JournalWait
         const string name = "e1-wake.bin";
         string target = Path.Combine(tree, name);
         File.WriteAllText(target, "seed");
-        var identity = ReFS.CaptureManifest(tree).GetEntry(name)?.FileId ?? throw new IOException("No probe identity.");
+        var identity = Trees.CaptureManifest(tree).GetEntry(name)?.FileId ?? throw new IOException("No probe identity.");
         foreach (bool named in new[] { false, true })
         foreach (bool cancel in new[] { false, true })
         {
@@ -34,7 +34,7 @@ internal static class E1JournalWait
 
     private static Sample Probe(string tree, string file, Guid identity, bool named, bool cancel)
     {
-        string volume = ReFS.GetUsnCursor(tree).VolumeId;
+        string volume = Trees.GetUsnCursor(tree).VolumeId;
         using var handle = CreateFileW(named ? volume.TrimEnd('\\') : volume, named ? 0x80000000 : 0x80, 7, 0, 3,
             named ? 0u : 0x02000000, 0);
         if (handle.IsInvalid) throw new Win32Exception();
@@ -45,7 +45,7 @@ internal static class E1JournalWait
         request[40] = 2; request[42] = 3;
         for (int attempt = 0; attempt < 3; attempt++)
         {
-            var cursor = ReFS.GetUsnCursor(tree);
+            var cursor = Trees.GetUsnCursor(tree);
             BitConverter.TryWriteBytes(request, cursor.NextUsn);
             BitConverter.TryWriteBytes(request.AsSpan(32), cursor.JournalId);
             int used = 0, error = 0;

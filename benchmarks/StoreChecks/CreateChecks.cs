@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace FuFuReFS.Store.Checks;
+namespace Starry.Store.Checks;
 
 /// <summary>Creation curve: fork, destroy and branch pointer creation at each requested parallelism.</summary>
 internal static class CreateChecks

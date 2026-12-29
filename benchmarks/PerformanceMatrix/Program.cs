@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
-using FuFuReFS;
-using FuFuReFS.Store;
+using Starry;
+using Starry.Store;
 
 // One process per case, one fresh temporary tree. Times in milliseconds, byte counts in bytes.
 if (args.Length is not (11 or 12)) throw new ArgumentException("parent scenario files bytes shape workers lanes dirty rounds cache mode [copyLimit]");
@@ -71,7 +71,7 @@ try
             for (int n = 0; n < size; n += buffer.Length) f.Write(buffer, 0, Math.Min(buffer.Length, size - n));
         File.SetLastWriteTimeUtc(path, epoch);
     }
-    var fixture = ReFS.CaptureManifest(source, true);
+    var fixture = Trees.CaptureManifest(source, true);
     input = fixture.RootHash; // External input fingerprints stay comparable to the clone-only cases.
     string indexRoot = scenario == "index" ? StoreVerification.DiskRoot(source, fixture) : input;
     fixtureMs = wall.Elapsed.TotalMilliseconds;
@@ -81,22 +81,22 @@ try
         {
             string path = Path.Combine(root, "work");
             long t = Mark();
-            var result = ReFS.CloneDirectory(source, path, clone);
+            var result = Trees.CloneDirectory(source, path, clone);
             double open = Since(t);
             t = Mark();
-            Require(ReFS.CaptureManifest(path, true).RootHash == ReFS.CaptureManifest(source, true).RootHash, "clone");
+            Require(Trees.CaptureManifest(path, true).RootHash == Trees.CaptureManifest(source, true).RootHash, "clone");
             double verify = Since(t);
             t = Mark();
             Change(source, r, 0, false);
             double edit = Since(t);
             t = Mark();
-            var synced = ReFS.SyncDirectory(source, path, clone);
+            var synced = Trees.SyncDirectory(source, path, clone);
             double sync = Since(t);
             t = Mark();
-            Require(ReFS.CaptureManifest(path, true).RootHash == ReFS.CaptureManifest(source, true).RootHash, "sync");
+            Require(Trees.CaptureManifest(path, true).RootHash == Trees.CaptureManifest(source, true).RootHash, "sync");
             verify += Since(t);
             t = Mark();
-            ReFS.DeleteDirectory(path, workers);
+            Trees.DeleteDirectory(path, workers);
             double close = Since(t);
             Require(!Directory.Exists(path), "close");
             rows.Add(new { r, open, edit, sync, close, verify, result.ClonedBytes, result.CopiedBytes, result.ReferenceLimitFallbacks,
@@ -155,7 +155,7 @@ try
                     double open = Since(t);
                     var phases = Phases(store);
                     t = Mark();
-                    foreach (var w in work) Require(ReFS.CaptureManifest(w.Root, true).RootHash == input, "fork");
+                    foreach (var w in work) Require(Trees.CaptureManifest(w.Root, true).RootHash == input, "fork");
                     double verify = Since(t);
                     t = Mark();
                     Parallel.For(0, lanes, parallel, i => Change(work[i].Root, r, i, true));
@@ -185,7 +185,7 @@ try
             using var ws = store.Fork("main", Path.Combine(root, "work"));
             double open = Since(t);
             var phases = Phases(store);
-            Require(ReFS.CaptureManifest(ws.Root, true).RootHash == input, "fork");
+            Require(Trees.CaptureManifest(ws.Root, true).RootHash == input, "fork");
             var head = seed;
             for (int r = 0; r < rounds; r++)
             {
@@ -203,7 +203,7 @@ try
                 rows.Add(new { r, edit, commit, publish, cp.Incremental, cp.HashedFiles, cp.JournalRecords, cp.ScannedDirectories, write = Phases(store) });
             }
             t = Mark();
-            var expected = ReFS.CaptureManifest(ws.Root, true);
+            var expected = Trees.CaptureManifest(ws.Root, true);
             Require(SnapshotStore.Open(db).Manifest(head).RootHash == StoreVerification.DiskRoot(ws.Root, expected), "latest");
             double verify = Since(t);
             t = Mark();
@@ -217,7 +217,7 @@ try
             double collect = Since(t);
             t = Mark();
             using var restored = SnapshotStore.Open(db).Fork("main", Path.Combine(root, "restored"));
-            Require(ReFS.CaptureManifest(restored.Root, true).RootHash == expected.RootHash, "after GC");
+            Require(Trees.CaptureManifest(restored.Root, true).RootHash == expected.RootHash, "after GC");
             restored.Destroy();
             rows.Add(new { lifecycle = true, reopen, open, phases, verify, close, plan, backup.UniqueBytes, collect, gc.ReclaimedBytes, restore = Since(t) });
         }
@@ -226,7 +226,7 @@ try
 finally
 {
     long t = Mark();
-    ReFS.DeleteDirectory(root);
+    Trees.DeleteDirectory(root);
     cleanupMs = Since(t);
 }
 Require(!Directory.Exists(root), "cleanup");

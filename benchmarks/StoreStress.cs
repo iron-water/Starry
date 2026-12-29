@@ -1,5 +1,5 @@
 using System.Globalization;
-using FuFuReFS.Store;
+using Starry.Store;
 
 // These settings belong to the bounded benchmark fixtures. They are never library defaults.
 internal static class StoreStress

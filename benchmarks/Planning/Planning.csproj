@@ -8,6 +8,6 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/FuFuReFS/FuFuReFS.csproj" />
+    <ProjectReference Include="../../src/Starry/Starry.csproj" />
   </ItemGroup>
 </Project>

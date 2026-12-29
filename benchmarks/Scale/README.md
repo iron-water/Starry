@@ -15,7 +15,7 @@ $summary | Where-Object { $_.Stage -in 'startAll','exportAll' } | Format-Table
 
 统计脚本将同轮阶段相加后取中位数。P95、P99 使用最近秩，至少分别需要 20 和 100 个样本。`MinMs` 和 `MaxMs` 保留极端值。`ready` 表示完整克隆或 fork 加 mount。`start100` 再计首 100 个文件读取。`startAll` 是第一轮的就绪加完整首次读取。`exportAll` 是导出加普通目录全读。没有扣除 CLI 启动成本。不能跨轮相加或把不同语义的阶段当作同一操作。
 
-`results` 中 v1 为上轮的未提交库，v2 为第一轮改进，v3 为新增可选命名 USN 的版本，v4 为最终版。这些标签是实验编号。`v1-layer` 由第一版共用客户端驱动 LayerFS 2.0。`lf-block` 和 `lf-features` 是相同 LayerFS 的追加场景。`ab-candidate` 和 `ab-relative` 是交错执行的绝对路径与临时相对句柄实验，后者源码未纳入正式库。`baseline.csv` 为 14 个基线源文件的 SHA-256 校验值。
+`results` 中 v1 为上轮的未提交库，v2 为第一轮改进，v3 为新增可选命名 USN 的版本，v4 为最终版。这些标签是实验编号。`v1-layer` 由第一版共用客户端驱动 LayerFS 2.0。`lf-block` 和 `lf-features` 是相同 LayerFS 的追加场景。`ab-candidate` 和 `ab-relative` 是交错执行的绝对路径与临时相对句柄实验，后者源码未纳入正式库。`baseline.csv` 为 14 个基线源文件的 SHA-256 校验值。归档数据均由改名前的 **FuFuReFS**（0.2.x）产生，`results/` 保留原名、旧提交与原始字节，不与 **Starry**（0.3.0）新测混算；新跑请另存新目录。
 
 ## Windows
 
@@ -52,11 +52,13 @@ dotnet $client dedup     R:\ 10000 1 8192 100 8 > "$out/dedup.csv"
 pwsh -NoProfile -File benchmarks/Scale/BuildBaseline.ps1
 ```
 
-`7a90e3c` 之后已有未提交的第一版功能。仅使用该提交无法复现这次基线。此辅助脚本把当前库复制到新的 `artifacts/scale-<GUID>`，在副本上用 Git 应用 [反向补丁](restore-baseline.patch)，逐文件验证基线哈希，再输出独立的 `client/Scale.dll`。将它作为 `$client` 运行相同的 `refs`、`burst`、`clone`、`sweep`、`store`、`fanout`。原库不含树视图或带文件名的 USN 选项，基线客户端会跳过这些步骤。补丁只适配本次交付的源码，后续改版请保留该版本再复现。Git 仅用于这项开发辅助工作。
+基线由 [baseline.csv](results/baseline.csv) 的 14 个源文件摘要锚定，而 [反向补丁](restore-baseline.patch) 只适配交付提交 `e31ecff`。改名后的工作树（`src/Starry`）已不含该补丁所需的旧路径与命名空间，因此脚本用只读 Git 从历史取出 `e31ecff` 的 `src/FuFuReFS` 快照，在 `artifacts/scale-<GUID>` 下应用补丁，并逐文件核对 SHA-256；只有全部匹配后才把验证过的字节按阶段 0 的改名规则（仅 `FuFuReFS`→`Starry`、`ReFS`→`Trees` 等品牌名）转成当前程序集名，构建 `lib/Starry.dll`，再用当前 `benchmarks/Scale` 构建 `client/Scale.dll`。归档提交、`restore-baseline.patch` 与 `results/baseline.csv` 保持原名与原始字节，不随改名重写；如果补丁或摘要对不上，脚本直接失败，不会静默产生另一个“基线”。需要只验证重建而不构建时加 `-VerifyOnly`；`artifacts/scale-<GUID>/provenance.json` 记录提交、补丁 blob、`baseline.csv` 摘要与验证/改名文件数。
+
+将它作为 `$client` 运行相同的 `refs`、`burst`、`clone`、`sweep`、`store`、`fanout`。原库不含树视图或带文件名的 USN 选项，基线客户端会跳过这些步骤。Git 仅用于这项开发辅助工作，不修改工作树与归档。
 
 ## WSL Ubuntu
 
-在 WSL 中使用已有的 LayerFS 源码和 Rust 离线缓存。命令假设当前 Windows 仓库位于 `C:\Projects\FuFuReFS`，先在 Windows 编译最终版 `Scale.dll`。直接使用 `~` 下的新构建目录，避免 `/tmp` 的 tmpfs 在实例回收时丢失。使用本机已安装的 CLI 时，可将 `cli` 替换为其绝对路径并跳过构建，务必记录构建类型。
+在 WSL 中使用已有的 LayerFS 源码和 Rust 离线缓存。命令假设当前 Windows 仓库位于 `C:\Projects\Starry`，先在 Windows 编译最终版 `Scale.dll`。直接使用 `~` 下的新构建目录，避免 `/tmp` 的 tmpfs 在实例回收时丢失。使用本机已安装的 CLI 时，可将 `cli` 替换为其绝对路径并跳过构建，务必记录构建类型。
 
 ```bash
 set -e
@@ -68,7 +70,7 @@ mkdir -p "$build/bundle/linux-x86_64"
 cp "$build/release/layerfs-daemon" "$build/bundle/linux-x86_64/layerfs-daemon"
 cli="$build/release/layerfs"
 export PATH="$build/release:$PATH"
-client=/mnt/c/Projects/FuFuReFS/benchmarks/Scale/bin/Release/net11.0/Scale.dll
+client=/mnt/c/Projects/Starry/benchmarks/Scale/bin/Release/net11.0/Scale.dll
 out=$(mktemp -d "$HOME/ff-results-XXXXXXXX")
 "$cli" --version
 dotnet "$client" layer "$HOME" 10000,100000,300000 3 1024 100 8 "$cli" > "$out/layer.csv"

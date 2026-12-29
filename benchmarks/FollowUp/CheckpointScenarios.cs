@@ -1,8 +1,8 @@
 using System.Globalization;
-using FuFuReFS;
-using FuFuReFS.Store;
+using Starry;
+using Starry.Store;
 
-namespace FuFuReFS.FollowUp;
+namespace Starry.FollowUp;
 
 /// <summary>Times three checkpoints: mkdir, one-file edit, and renaming a directory with 100 files.</summary>
 internal static class CheckpointScenarios
@@ -26,7 +26,7 @@ internal static class CheckpointScenarios
         string source = sandbox.CreatedDirectory("source");
         var seed = Data.Seed(source, files);
         report.Info(command, "build", SupportInfo.Build());
-        report.Info(command, "volume", SupportInfo.Volume(ReFS.Probe(sandbox.Root)));
+        report.Info(command, "volume", SupportInfo.Volume(Trees.Probe(sandbox.Root)));
         report.Info(command, "seed", "files=" + files.ToString(CultureInfo.InvariantCulture) +
             ";renameFiles=" + seed.RenameFiles.ToString(CultureInfo.InvariantCulture) +
             ";sha256=" + seed.Digest + ";fullVerify=" + fullVerify.ToString(CultureInfo.InvariantCulture));

@@ -1,7 +1,7 @@
 using System.ComponentModel;
 using System.Globalization;
 using System.Runtime.InteropServices;
-using FuFuReFS;
+using Starry;
 
 // E1: run 20 namespace/data operations and report the USN reason bits observed for the affected
 // file ID, then time one independent read of many existing journal records. Read-only with respect
@@ -47,7 +47,7 @@ internal static class E1Usn
         bool keep = args.Flag("keep");
 
         using var root = new PlanRoot(parent, "e1", keep);
-        var capabilities = ReFS.Probe(root.FullPath);
+        var capabilities = Trees.Probe(root.FullPath);
         if (capabilities.FileSystem != "ReFS" || capabilities.VolumeId == null)
             throw new NotSupportedException("E1 requires a ReFS volume: " + (capabilities.UnavailableReason ?? capabilities.FileSystem));
         bool elevated = Security.IsElevated();
@@ -74,7 +74,7 @@ internal static class E1Usn
         Guid[] Lookup(params string[] relativePaths)
         {
             if (relativePaths.Length == 0) return [];
-            var manifest = ReFS.CaptureManifest(tree);
+            var manifest = Trees.CaptureManifest(tree);
             var ids = new List<Guid>(relativePaths.Length);
             foreach (string relative in relativePaths)
                 if (manifest.GetEntry(relative)?.FileId is Guid id) ids.Add(id);
@@ -98,7 +98,7 @@ internal static class E1Usn
                 return;
             }
             Guid[] before = Lookup(watch);
-            var stepCursor = ReFS.GetUsnCursor(tree);
+            var stepCursor = Trees.GetUsnCursor(tree);
             BenchTime timing = default;
             string? error = null;
             try
@@ -111,7 +111,7 @@ internal static class E1Usn
             }
             Guid[] after = Lookup(watch);
             var wanted = before.Concat(after).ToHashSet();
-            var batch = ReFS.ReadUsnChanges(tree, stepCursor);
+            var batch = Trees.ReadUsnChanges(tree, stepCursor);
             var matched = batch.Records.Where(record => wanted.Contains(record.FileId)).ToList();
             uint reasons = 0;
             FileAttributes? attributes = null;
@@ -196,7 +196,7 @@ internal static class E1Usn
             try
             {
                 string bulk = root.Sub("bulk");
-                var readCursor = ReFS.GetUsnCursor(tree);
+                var readCursor = Trees.GetUsnCursor(tree);
                 const int perDirectory = 1000;
                 int made = 0;
                 for (int directory = 0; made < readTarget; directory++)
@@ -208,7 +208,7 @@ internal static class E1Usn
                     if ((directory + 1) % 10 == 0) Console.Error.WriteLine($"E1: created {made}/{readTarget} journal-generating files");
                 }
                 UsnBatch? batch = null;
-                var timing = Bench.Time(() => batch = ReFS.ReadUsnChanges(tree, readCursor));
+                var timing = Bench.Time(() => batch = Trees.ReadUsnChanges(tree, readCursor));
                 int records = batch!.Records.Count;
                 Csv.Write(++seq, "read-existing-journal", readTarget, records, records,
                     "", "", "", records >= readTarget ? "" : "fewer records than requested files", timing.Ms, "");

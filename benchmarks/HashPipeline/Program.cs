@@ -7,7 +7,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 
-// Independent controls for section D of docs/design/performance-next.md. No Store or FuFuReFS
+// Independent controls for section D of docs/design/performance-next.md. No Store or Starry
 // reference: every case is a standalone read, hash, clone or readback primitive on one 100 MiB file.
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 if (args is not [var root, var csv]) throw new ArgumentException("HashPipeline <private R: run directory> <output csv>");

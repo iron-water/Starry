@@ -2,8 +2,8 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
-using FuFuReFS;
-using FuFuReFS.Store;
+using Starry;
+using Starry.Store;
 
 namespace StoreScale;
 
@@ -230,7 +230,7 @@ internal static class Workload
             if (workspace.Base != head || workspace.Current != head ||
                 !string.Equals(workspace.Root, Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)), StringComparison.Ordinal))
                 throw new InvalidDataException($"The {kind} workspace is bound to the wrong generation or directory.");
-            var live = ReFS.CaptureManifest(directory, hashContents: true);
+            var live = Trees.CaptureManifest(directory, hashContents: true);
             if (live.RootHash != headManifest.RootHash || live.FileCount != files || live.DirectoryCount != dirs ||
                 live.LinkCount != 0 || live.LogicalBytes != logicalBytes)
                 throw new InvalidDataException($"The {kind} materialization differs from the head generation.");

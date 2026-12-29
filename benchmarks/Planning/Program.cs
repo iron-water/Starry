@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
-using FuFuReFS;
+using Starry;
 
 // Stage 0 measurement tools. Each experiment creates one unique ff-plan-* root below --parent,
 // writes CSV rows to stdout and diagnostics to stderr, and deletes only that root on success.
@@ -160,7 +160,7 @@ internal sealed class PlanRoot : IDisposable
         }
         try
         {
-            ReFS.DeleteDirectory(FullPath);
+            Trees.DeleteDirectory(FullPath);
         }
         catch (Exception e)
         {
@@ -204,7 +204,7 @@ internal static class Csv
 
 internal readonly record struct TreeStats(long Files, long Directories, long Bytes);
 
-internal static class Trees
+internal static class FixtureTrees
 {
     /// <summary>Walks a tree without following reparse points.</summary>
     public static TreeStats Count(string root)

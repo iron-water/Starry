@@ -7,7 +7,7 @@
     <DefineConstants Condition="'$(Baseline)' != ''">$(DefineConstants);BASELINE</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/FuFuReFS/FuFuReFS.csproj" Condition="'$(Baseline)' == ''" />
-    <Reference Include="FuFuReFS" HintPath="$(Baseline)" Condition="'$(Baseline)' != ''" />
+    <ProjectReference Include="../../src/Starry/Starry.csproj" Condition="'$(Baseline)' == ''" />
+    <Reference Include="Starry" HintPath="$(Baseline)" Condition="'$(Baseline)' != ''" />
   </ItemGroup>
 </Project>

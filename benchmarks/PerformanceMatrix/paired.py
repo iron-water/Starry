@@ -43,7 +43,7 @@ def combine(out, directories):
             ratios = [f/l for f, l in zip(fufu, layer, strict=True)]
             stats.append(dict(case=key[0], size=key[1], scope=scope, n=len(pairs), layer_median_ms=median(layer),
                               fufu_median_ms=median(fufu), ratio=median(ratios), low=min(ratios), high=max(ratios),
-                              consistent='FuFuReFS' if max(ratios) < 1 else 'LayerFS' if min(ratios) > 1 else 'mixed'))
+                              consistent='Starry' if max(ratios) < 1 else 'LayerFS' if min(ratios) > 1 else 'mixed'))
     save(out / 'medians.csv', stats)
     for scope in ['total', 'lifecycle', 'with_prep', 'read']:
         scoped = [r for r in stats if r['scope'] == scope]

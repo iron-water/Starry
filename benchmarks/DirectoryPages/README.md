@@ -1,20 +1,19 @@
 # Store 目录页对照
 
-当前工作树对照 Store v3；`rename` 行用 `storeFormat` 标明实际版本，`initialManifestBytes`、`deltaManifestBytes` 统计两代各自 `manifest.bin` 的完整长度（v3 包含本代叶页、目录摘要和根）。原型只投影命名空间与内容定位，不模拟 `LogicalId` 历史。下方存档是 v2 的历史测量，不能当作 v3 结果。
+当前工作树对照 Store v3；`rename` 行用 `storeFormat` 标明实际版本，`initialManifestBytes`、`deltaManifestBytes` 统计两代各自 `manifest.bin` 的完整长度（v3 包含本代叶页、目录摘要和根）。原型只投影命名空间与内容定位，不模拟 `LogicalId` 历史。下方存档是 v2 的历史测量（来自改名前的 FuFuReFS 0.2 时代，`results/` 保留旧名与旧快照），不能当作 v3 结果。
 
-在仓库根目录用 PowerShell 7 运行。需要本地 .NET 11 SDK、R 盘 ReFS 和本地基线提交。命令从 Git 对象库解出本轮使用的源码，避免并行修改影响结果。省略 `StoreSource` 可直接引用工作区项目。重新运行时请给结果文件换名以保留原始数据。
+在仓库根目录用 PowerShell 7 运行。需要本地 .NET 11 SDK 和 R 盘 ReFS。默认直接引用工作区项目（`DirectoryPages.csproj` 指向 `src/Starry.Store`）；重新运行时请给结果文件换名以保留原始数据。
 
 ```powershell
 $out = "$PWD\artifacts\pages05"
 New-Item -ItemType Directory -Force -Path $out | Out-Null
-$revision = 'f27ea7288365990f4451fca8b80b67b5eb8c1780'
-git archive --format=zip --output="$out\base.zip" $revision src/FuFuReFS src/FuFuReFS.Store
-Expand-Archive "$out\base.zip" "$out\base" -Force
-dotnet build benchmarks/DirectoryPages -c Release --artifacts-path artifacts/pages05/build -p:NuGetAudit=false -p:RestoreSources="$PWD\benchmarks\DirectoryPages" -p:StoreSource="$out\base\src"
+dotnet build benchmarks/DirectoryPages -c Release --artifacts-path artifacts/pages05/build -p:NuGetAudit=false -p:RestoreSources="$PWD\benchmarks\DirectoryPages"
 if ($LASTEXITCODE) { throw 'Build failed' }
 dotnet "$out\build\bin\DirectoryPages\release\DirectoryPages.dll" | Tee-Object -FilePath "$out\repeat.jsonl"
 if ($LASTEXITCODE) { throw 'Verification failed' }
 ```
+
+固定源码时可用 `-p:StoreSource=<src 目录>`；`DirectoryPages.csproj` 只在 `$(StoreSource)` 下找 `Starry.Store/Starry.Store.csproj`，因此覆写值必须是含改名后 `Starry.Store` 的 `src` 目录。示例里旧提交 `f27ea7288365990f4451fca8b80b67b5eb8c1780` 属于改名前的 FuFuReFS（目录名 `src/FuFuReFS`、`src/FuFuReFS.Store`，命名空间 `FuFuReFS`），不能直接作为当前探针的 `StoreSource`；该类历史数据只保留在 `results/`，不与改名后的新测混算。
 
 传 `--smoke` 将文件数减为 200。程序创建唯一的 `R:\pages05-<guid>`，结束时删除。独立生成 100 个目录各 100 个小文件，初始化后在同一源目录 Attach，执行 `tree` 到 `tree2` 的纯改名。保持文件身份稳定，未计分叉。对照数据来自 `ExportJsonLines` 和 `Manifest`。页内保存相对名称和稳定的物理来源路径，导出时还原 OwnerPath。SHA-256 覆盖每页和根记录，篡改子页必须被拒绝。
 

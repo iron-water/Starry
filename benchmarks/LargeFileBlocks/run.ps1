@@ -13,7 +13,7 @@ $dll = "$build/bin/LargeFileBlocks/release/LargeFileBlocks.dll"
 if ((Get-FileHash $generator).Hash -ne '4291BA7013CEA4F3E41D599B6021B4919D9C421595476488E5D6A1A2935FFDE5') { throw 'Generator changed' }
 $id = [guid]::NewGuid().ToString('N')
 $out = (New-Item -ItemType Directory "artifacts/blocks05/$id").FullName
-Get-FileHash $plan,$generator,$dll,$pair,(Join-Path (Split-Path $pair) 'FuFuReFS*.dll') | Export-Csv "$out/hashes.csv"
+Get-FileHash $plan,$generator,$dll,$pair,(Join-Path (Split-Path $pair) 'Starry*.dll') | Export-Csv "$out/hashes.csv"
 fsutil fsinfo volumeinfo R: > "$out/volume.txt"
 fsutil fsinfo refsinfo R: > "$out/refs.txt"
 fsutil usn queryjournal R: > "$out/usn-before.txt"

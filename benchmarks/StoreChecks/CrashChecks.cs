@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 
-namespace FuFuReFS.Store.Checks;
+namespace Starry.Store.Checks;
 
 /// <summary>Starts a child publisher, kills it mid-flight, then inspects Head, content atomicity and recovery.</summary>
 internal static class CrashChecks

@@ -1,9 +1,9 @@
 using System.Diagnostics;
 using System.Globalization;
-using FuFuReFS;
-using FuFuReFS.Store;
+using Starry;
+using Starry.Store;
 
-namespace FuFuReFS.FollowUp;
+namespace Starry.FollowUp;
 
 /// <summary>Publishes repeatedly, then compares warm-pool rents with direct fork rents at the same head.</summary>
 internal static class WarmRentScenarios
@@ -27,7 +27,7 @@ internal static class WarmRentScenarios
         string source = sandbox.CreatedDirectory("source");
         var seed = Data.Seed(source, files);
         report.Info(command, "build", SupportInfo.Build());
-        report.Info(command, "volume", SupportInfo.Volume(ReFS.Probe(sandbox.Root)));
+        report.Info(command, "volume", SupportInfo.Volume(Trees.Probe(sandbox.Root)));
         report.Info(command, "seed", "files=" + files.ToString(CultureInfo.InvariantCulture) +
             ";sha256=" + seed.Digest);
 

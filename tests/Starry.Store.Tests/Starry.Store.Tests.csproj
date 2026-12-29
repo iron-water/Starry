@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Starry.Store/Starry.Store.csproj" />
+    <ProjectReference Include="../../src/Starry.Client/Starry.Client.csproj" />
+    <ProjectReference Include="../../src/Starry.Daemon/Starry.Daemon.csproj" />
+  </ItemGroup>
+</Project>

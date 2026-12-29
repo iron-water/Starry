@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
-using FuFuReFS;
+using Starry;
 
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 if (args.Length < 4) throw new ArgumentException("Scale <refs|layer|layer-check|sweep|store|fanout|clone|namespace|dedup|burst> <parent> <counts> <rounds> [bytes] [width] [workers] [layerfs]");
@@ -11,7 +11,7 @@ int width = args.Length > 5 ? int.Parse(args[5]) : 100;
 int workers = args.Length > 6 ? int.Parse(args[6]) : new CloneOptions().MaxParallelism;
 bool layer = mode is "layer" or "layer-check";
 if (width <= 0 || bytes < 8 || workers <= 0 || rounds <= 0 || !Directory.Exists(parent)) throw new ArgumentException();
-if (layer ? !OperatingSystem.IsLinux() || args.Length < 8 : !ReFS.Probe(parent).SupportsBlockCloning) throw new NotSupportedException(parent);
+if (layer ? !OperatingSystem.IsLinux() || args.Length < 8 : !Trees.Probe(parent).SupportsBlockCloning) throw new NotSupportedException(parent);
 string root = Path.Combine(parent, "ff-scale-" + Guid.NewGuid().ToString("N"));
 if (OperatingSystem.IsLinux()) Directory.CreateDirectory(root, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
 else Directory.CreateDirectory(root);
@@ -35,7 +35,7 @@ try
         Measure("seed", Seed);
         switch (mode)
         {
-            case "refs": Trees(); break;
+            case "refs": MeasureTrees(); break;
             case "burst": Burst(); break;
             case "clone":
                 for (round = 1; round <= rounds; round++)
@@ -43,7 +43,7 @@ try
                     Clone("clone", opts);
                     Read(dst, 0, Math.Min(count, 100));
                     if (File.GetLastWriteTimeUtc(FileAt(dst, count - 1)) != stamp) throw new InvalidDataException("Timestamp mismatch");
-                    Measure("delete", () => ReFS.DeleteDirectory(dst));
+                    Measure("delete", () => Trees.DeleteDirectory(dst));
                 }
                 break;
             case "layer": Layer(); break;
@@ -57,13 +57,13 @@ try
             case "fanout": Fanout(); break;
             default: throw new ArgumentException(mode);
         }
-        ReFS.DeleteDirectory(src);
+        Trees.DeleteDirectory(src);
     }
     success = true;
 }
 finally
 {
-    if (!layer) ReFS.DeleteDirectory(root);
+    if (!layer) Trees.DeleteDirectory(root);
     else if (success)
     {
         Thread.Sleep(TimeSpan.FromSeconds(17));
@@ -123,7 +123,7 @@ void Measure(string stage, Action action, Func<CloneReport>? report = null, Func
 void Clone(string stage, CloneOptions options)
 {
     CloneReport report = default;
-    Measure(stage, () => report = ReFS.CloneDirectory(src, dst, options), () => report);
+    Measure(stage, () => report = Trees.CloneDirectory(src, dst, options), () => report);
     if (report.Files != count || report.ClonedBytes + report.CopiedBytes != (long)count * bytes) throw new InvalidDataException(report.ToString());
 }
 void Burst()
@@ -131,12 +131,12 @@ void Burst()
     var tracked = opts with { Tracker = new() };
     Clone("clone", opts);
     SyncReport result = default;
-    Measure("index", () => result = ReFS.SyncDirectory(src, dst, tracked), sync: () => result);
+    Measure("index", () => result = Trees.SyncDirectory(src, dst, tracked), sync: () => result);
     if (result.Files != 0 || tracked.Tracker.Cursor == null) throw new InvalidDataException(result.ToString());
     for (round = 1; round <= rounds; round++)
     {
         Measure("write100", () => Edit(100, 2));
-        Measure("tracked100", () => result = ReFS.SyncDirectory(src, dst, tracked), sync: () => result);
+        Measure("tracked100", () => result = Trees.SyncDirectory(src, dst, tracked), sync: () => result);
         if (result.Files != 100 || result.Tracking?.Incremental != true) throw new InvalidDataException(result.ToString());
         for (int j = 0; j < 100; j++)
         {
@@ -145,9 +145,9 @@ void Burst()
         }
     }
     Measure("verify", () => Read(dst, 0, count));
-    ReFS.DeleteDirectory(dst);
+    Trees.DeleteDirectory(dst);
 }
-void Trees()
+void MeasureTrees()
 {
     var tracked = opts with { Tracker = new() };
     for (round = 1; round <= rounds; round++)
@@ -157,15 +157,15 @@ void Trees()
         if (round == 1) Measure("readRest", () => Read(dst, 100, count));
         Sync("scan0", opts, 0);
         if (round == rounds) break;
-        Measure("delete", () => ReFS.DeleteDirectory(dst));
+        Measure("delete", () => Trees.DeleteDirectory(dst));
     }
-    Measure("subtree", () => ReFS.CloneDirectory(Path.Combine(src, "d00000"), alt, opts));
+    Measure("subtree", () => Trees.CloneDirectory(Path.Combine(src, "d00000"), alt, opts));
     ReadSubtree(alt);
-    ReFS.DeleteDirectory(alt);
-    Measure("filtered", () => ReFS.CloneDirectory(src, alt, opts with { Include = ["d00000/**"] }));
+    Trees.DeleteDirectory(alt);
+    Measure("filtered", () => Trees.CloneDirectory(src, alt, opts with { Include = ["d00000/**"] }));
     Read(alt, 0, Math.Min(width, count));
-    ReFS.DeleteDirectory(alt);
-    Measure("manifest", () => ReFS.CaptureManifest(src));
+    Trees.DeleteDirectory(alt);
+    Measure("manifest", () => Trees.CaptureManifest(src));
     Sync("index", tracked, 0);
     for (round = 1; round <= 5; round++)
     {
@@ -183,11 +183,11 @@ void Trees()
     Sync("tracked10000", tracked, 10000);
     Measure("verify", () => Read(dst, 0, count));
     round = rounds;
-    Measure("delete", () => ReFS.DeleteDirectory(dst));
+    Measure("delete", () => Trees.DeleteDirectory(dst));
     void Sync(string stage, CloneOptions options, int edits)
     {
         SyncReport report = default;
-        Measure(stage, () => report = ReFS.SyncDirectory(src, dst, options), sync: () => report);
+        Measure(stage, () => report = Trees.SyncDirectory(src, dst, options), sync: () => report);
         if (report.Files != edits) throw new InvalidDataException(report.ToString());
     }
 }
@@ -209,13 +209,13 @@ void Sweep()
         {
             Clone("workers" + w, opts with { MaxParallelism = w });
             Read(dst, 0, 100);
-            Measure("delete" + w, () => ReFS.DeleteDirectory(dst, w));
+            Measure("delete" + w, () => Trees.DeleteDirectory(dst, w));
         }
         foreach (var variant in new[] { ("noStamp", opts with { PreserveTimestamps = false }), ("physical", opts with { Mode = CloneMode.PhysicalCopy }) })
         {
             Clone(variant.Item1, variant.Item2);
             Read(dst, 0, 100);
-            ReFS.DeleteDirectory(dst);
+            Trees.DeleteDirectory(dst);
         }
     }
 }
@@ -230,7 +230,7 @@ void Store()
         CloneReport r = default;
         Measure("restore", () => r = store.Materialize(id, dst, opts), () => r);
         Read(dst, 0, count);
-        ReFS.DeleteDirectory(dst);
+        Trees.DeleteDirectory(dst);
     }
 #if !BASELINE
     round = 1;
@@ -251,7 +251,7 @@ void Store()
         });
         Measure("filteredStore", () => view.Materialize(dst, opts with { Include = ["d00000/**"] }));
         Read(dst, 0, Math.Min(width, count));
-        ReFS.DeleteDirectory(dst);
+        Trees.DeleteDirectory(dst);
     }
     Measure("verifyStore", () => { if (store.Verify(id) != count) throw new InvalidDataException(); });
 #endif
@@ -282,11 +282,11 @@ void NamespaceEdits()
             Read(dst, 0, 2);
         }
         Read(dst, 0, count);
-        ReFS.DeleteDirectory(dst);
+        Trees.DeleteDirectory(dst);
         void Sync(string kind, int writes, int deletes)
         {
             SyncReport r = default;
-            Measure(prefix + kind, () => r = ReFS.SyncDirectory(src, dst, tracking), sync: () => r);
+            Measure(prefix + kind, () => r = Trees.SyncDirectory(src, dst, tracking), sync: () => r);
             Console.Error.WriteLine($"{prefix}{kind}: named={r.Tracking?.UsedNamedJournal} targets={r.Tracking?.TargetedFiles} fullParents={r.Tracking?.ParentRescans}");
             if (r.Files != writes || r.DeletedFiles != deletes) throw new InvalidDataException(r.ToString());
         }
@@ -314,8 +314,8 @@ void Dedup()
     if (store.OpenTree(second).Manifest.CompareDirectory(dst).Count != 0) throw new InvalidDataException();
     store.Remove(second);
     if (store.CollectGarbage() != count) throw new InvalidDataException();
-    ReFS.DeleteDirectory(dst);
-    if (bytes < ReFS.Probe(src).ClusterBytes) return;
+    Trees.DeleteDirectory(dst);
+    if (bytes < Trees.Probe(src).ClusterBytes) return;
     for (int i = 0; i < count; i++) File.WriteAllBytes(FileAt(src, i), expected);
     string hot = store.Import(src);
     CloneReport result = default;
@@ -323,7 +323,7 @@ void Dedup()
     Console.Error.WriteLine($"hot files={result.Files} rotations={result.Rotations} rotationBytes={result.RotationBytes} fallbacks={result.ReferenceLimitFallbacks}");
     if (result.Files != count || result.Rotations != (count - 1) / 8000 || result.ReferenceLimitFallbacks != 0 || store.Verify(hot) != 1) throw new InvalidDataException();
     for (int i = 0; i < count; i++) if (!File.ReadAllBytes(FileAt(dst, i)).AsSpan().SequenceEqual(expected)) throw new InvalidDataException();
-    ReFS.DeleteDirectory(dst);
+    Trees.DeleteDirectory(dst);
 }
 #endif
 
@@ -332,8 +332,8 @@ void Fanout()
     for (round = 1; round <= rounds; round++)
     {
         string[] targets = Enumerable.Range(0, 8).Select(i => dst + i).ToArray();
-        Measure("eight", () => Parallel.ForEach(targets, new ParallelOptions { MaxDegreeOfParallelism = 8 }, t => ReFS.CloneDirectory(src, t, opts)));
-        foreach (string t in targets) { Read(t, 0, 100); ReFS.DeleteDirectory(t); }
+        Measure("eight", () => Parallel.ForEach(targets, new ParallelOptions { MaxDegreeOfParallelism = 8 }, t => Trees.CloneDirectory(src, t, opts)));
+        foreach (string t in targets) { Read(t, 0, 100); Trees.DeleteDirectory(t); }
     }
 }
 void Layer()
