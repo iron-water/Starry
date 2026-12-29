@@ -22,11 +22,11 @@
 python benchmarks/PerformanceMatrix/results/2026-12-29/summarize.py
 ```
 
-[SHA256SUMS](SHA256SUMS) 覆盖本目录 36 份 CSV、复算脚本与本页，以 Git 中的 LF 换行字节计算。CSV 为 UTF-8。时间默认用毫秒，正文速览表取中位数，范围和样本数见对应 CSV 或复算输出。`n ≥ 20` 时 P95 取排序后第 `ceil(0.95 × n)` 项。耗时合计先按样本相加，缺失和不适用保留空值。高方差和超时单列。冷建指新目录或新实例，系统页缓存未清空。此次公开归档提供计时样本、摘要和复算逻辑，专用驱动、故障现场和机器日志保留在本地。仓库中的 [LayerPair](../../../LayerPair/) 和 [Scale](../../../Scale/) 提供基础工作负载。
+[SHA256SUMS](SHA256SUMS) 覆盖本目录 36 份 CSV、复算脚本与本页，以 Git 中的 LF 换行字节计算。CSV 为 UTF-8。时间默认用毫秒，正文速览表取中位数，范围和样本数见对应 CSV 或复算输出。`n ≥ 20` 时 P95 取排序后第 `ceil(0.95 × n)` 项。耗时合计先按样本相加，缺失和不适用保留空值。复算输出用 `HV` 标注极差大于中位数或最大值至少为正最小值两倍的组。少于三次的组直接列原值。冷建指新目录或新实例，系统页缓存未清空。此次公开归档提供计时样本、摘要和复算逻辑，专用驱动、故障现场和机器日志保留在本地。仓库中的 [LayerPair](../../../LayerPair/) 和 [Scale](../../../Scale/) 提供基础工作负载。
 
 ## 1. 上游与同夹具对照
 
-**上游宿主变体**覆盖 21 套，成功 126/130。缺少官方镜像和密封工具包，使用 WSL2 `--host`。单次观察不能估计冷缓存性能。新旧两版在共同的 18 套上分别成功 115/119 和 116/119。两版的 `100k` T7、T2、T6 均触发 25 秒超时，新版 B4 在第 1,000 个分支触发 300 秒准备预算。其余 3 套 `fs-basic` 只测新版，11/11。见[用例、预算和失败原因](upstream/cases.csv)与[共同套件的 633 条指标](upstream/metrics.csv)，各指标优劣方向看 `better` 列。
+**上游宿主变体**覆盖 21 套，成功 126/130。缺少官方镜像和密封工具包，使用 WSL2 `--host`。单次观察不能估计冷缓存性能。新旧两版在共同的 18 套上分别成功 115/119 和 116/119。两版的 `100k` T7、T2、T6 均触发 25 秒超时，新版 B4 在第 1,000 个分支触发 300 秒准备预算。其余 3 套 `fs-basic` 只测新版，11/11。见[用例、预算和失败原因](upstream/cases.csv)与[共同套件的 633 条指标](upstream/metrics.csv)，各指标优劣方向看 `better` 列。`metrics.csv` 中 `comparison_status=failed_case` 的行保留失败前测得的准备耗时，不能参与成功用例的速度比较。`unavailable` 表示原始指标没有双端有效状态。
 
 `deltabox`、`crosshost`、`deltabox-lite`、`fault-recovery`、`opendsec`、`storage-ablation`、`warm-merge` 需要额外节点、镜像、外部依赖或特权环境，本机未运行。上游套件按各自成功标准验收，未逐项验证整树 SHA-256。
 
@@ -63,7 +63,7 @@ python benchmarks/PerformanceMatrix/results/2026-12-29/summarize.py
 
 ## 3. 短命进程与并发
 
-10k × 1 KiB，每次改 10 文件。周期取同一客户端的 `open + commit + close`。进程墙钟另含启动和全量验证。Windows 做私有 `Checkpoint`，LayerFS 的 `workspace commit` 推进工作分支。这里的 FR1 是 1 KiB，LayerFS 直接读挂载点。两端的返回、销毁与元数据查询也有语义差异。
+10k × 1 KiB，每次改 10 文件。周期取同一客户端的 `open + commit + close`。进程墙钟另含启动和全量验证。Windows 做私有 `Checkpoint`，LayerFS 的 `workspace commit` 推进工作分支。这里的 FR1 是 1 KiB，LayerFS 直接读挂载点。两端的返回、销毁与元数据查询也有语义差异。额外 Destroy 组共 10 次，汇总表保留整组分布，复算输出单列 1 次暖租与 9 次冷建。
 
 | 实现 | 20 次周期中位 [最小–最大] ms | P95 ms | 进程墙钟中位 ms |
 |---|---:|---:|---:|
@@ -94,7 +94,7 @@ python benchmarks/PerformanceMatrix/results/2026-12-29/summarize.py
 | E4 中删 | 198.92 / 121.61 | 1955.95 / 165.90 | 808.91 / 301.72 | 10234.08 / 849.91 |
 | E5 截短 | 75.73 / 70.36 | 35.05 / 7.34 | 232.26 / 79.14 | 39.01 / 7.77 |
 
-每次变动 4 KiB。160 个正式样本通过读回校验。[Windows 样本](edits/windows.csv)含哈希字节数与新旧 LCN 共享簇。512 MiB 中插时，`cs` 共享移位后的 65,536 个后缀簇，只新增 1 簇，仍哈希约 256 MiB。普通工作区新增 65,537 簇。[Linux 样本](edits/linux.csv)中 `selected=False` 保留首次回环设备识别失败的整批记录，含 20 个跳过项。正式数据取修正后的完整两组。btrfs 记录 FIEMAP，LayerFS 记录存储增量。
+每次变动 4 KiB。160 个正式样本通过读回校验。[Windows 样本](edits/windows.csv)含哈希字节数与新旧 LCN 共享簇。512 MiB 中插时，`cs` 共享移位后的 65,536 个后缀簇，只新增 1 簇，仍哈希约 256 MiB。普通工作区新增 65,537 簇。[Linux 样本](edits/linux.csv)中 `selected=False` 保留首次回环设备识别失败的整批记录，含 20 个跳过项及同一批的 20 个成功项。正式数据只取 `selected=True` 的 80 行。btrfs 记录 FIEMAP，LayerFS 记录存储增量。
 
 混合树从 9,520 个文件演进 10 代，再从第 10 代派生并修改 10 个分支。[五条路径的 21 份状态摘要](mixed/states.csv)逐一相同，累计逻辑量为 5,834,706,229 B。
 
@@ -110,7 +110,7 @@ python benchmarks/PerformanceMatrix/results/2026-12-29/summarize.py
 
 ## 5. 跨系统控制
 
-[六项对照](platforms/matrix.csv)将 Windows ReFS、FuFuReFS Linux 两种文件系统、LayerFS 和两种原生文件系统分开列出。Windows 的 100k × 8 KiB 同步首读使用补测三轮。[Linux 逐项记录](platforms/linux.csv)的 1,282 条指标来自 340 次试验，同一次试验可产生多个指标。原生修改不提交版本，原生 FR1 可能包含 `cat` 启动，FUSE 卸载也不等于删除实体树。系统、运行时、执行模型和引擎同时变化，不能从比值分摊各自的因果百分比。
+[六项对照](platforms/matrix.csv)将 Windows ReFS、FuFuReFS Linux 两种文件系统、LayerFS 和两种原生文件系统分开列出。Windows 的 100k × 8 KiB 同步首读使用补测三轮。[Linux 逐项记录](platforms/linux.csv)的 1,282 条指标来自 340 次试验，同一次试验可产生多个指标。`10k-turn` 是周转分项的另一种视图，`view_alias=True` 标记了也出现在单点视图中的 200 项。跨视图统计时必须排除重复。`observation` 在相同实现、用例、模式、变体、单点和指标内按出现顺序编号，区分原始 `sample_idx` 重用的 Shell 记录。原生修改不提交版本，原生 FR1 可能包含 `cat` 启动，FUSE 卸载也不等于删除实体树。系统、运行时、执行模型和引擎同时变化，不能从比值分摊各自的因果百分比。
 
 ## 6. 百轮稳定性及数据质量
 

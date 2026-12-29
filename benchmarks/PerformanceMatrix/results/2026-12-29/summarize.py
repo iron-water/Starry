@@ -17,7 +17,12 @@ def read(name):
 def describe(values):
     values = sorted(map(float, values))
     n = len(values)
-    text = f"n={n} {median(values):.3f} [{values[0]:.3f}–{values[-1]:.3f}]"
+    if n < 3:
+        return f"n={n} raw={values}"
+    center = median(values)
+    text = f"n={n} {center:.3f} [{values[0]:.3f}–{values[-1]:.3f}]"
+    if values[-1] - values[0] > center or (values[0] > 0 and values[-1] >= 2 * values[0]):
+        text += " HV"
     if n >= 20:
         text += f" P95={values[ceil(0.95 * n) - 1]:.3f}"
     return text
@@ -67,7 +72,8 @@ def turn():
             if row["side"] == "win":
                 warm[row["warm"]] += 1
         else:
-            times[row["phase"], row["arm"]].append(row["cycle3_ms"])
+            state = {"1": "warm", "0": "cold", "": ""}[row["warm"]]
+            times[row["phase"], row["arm"], state].append(row["cycle3_ms"])
     for key, values in times.items():
         print(*key, "cycle3_ms", describe(values))
     print("Windows concurrent rents", warm["0"], "cold", warm["1"], "warm")
@@ -93,22 +99,28 @@ def main():
         if r["metric"] in {"startAll", "exportAll", "clone_plus_read"}:
             scale[r["grid"], r["arm"], r["metric"]].append(r["ms"])
     for key, values in sorted(scale.items()):
-        if len(values) >= 3:
-            print(*key, "ms", describe(values))
+        print(*key, "ms", describe(values))
     turn()
     edits = defaultdict(list)
     for platform, metric in [("windows", "total_ms"), ("linux", "op_core_ms")]:
         for r in read(f"edits/{platform}.csv"):
             if r.get("selected", "True") == "True":
-                edits[int(r["size"]) // 1048576, r["case"], r["arm"]].append(r[metric])
+                key = (int(r["size"]) // 1048576, r["case"], platform, r["arm"], metric)
+                edits[key].append(r[metric])
     for key, values in sorted(edits.items()):
         print(*key, "ms", describe(values))
+    reads = defaultdict(list)
+    for r in read("mixed/reads.csv"):
+        reads[r["arm"]].append(r["read_ms"])
     for r in read("mixed/space.csv"):
         if r["stage"] == "final":
             size = int(r["physical_post_dedup_bytes"])
-            print(r["arm"], size, "bytes", f"{int(r['canonical_logical_bytes']) / size:.3f}x")
-    for r in read("platforms/matrix.csv"):
-        print(r["point"], r["FuFuReFS Windows"], r["FuFuReFS Linux ext4"], r["新 LayerFS"])
+            print(r["arm"], size, "bytes", f"{int(r['canonical_logical_bytes']) / size:.3f}x",
+                  "read_ms", describe(reads[r["arm"]]))
+    matrix = read("platforms/matrix.csv")
+    print(*matrix[0].keys(), sep="\t")
+    for r in matrix:
+        print(*r.values(), sep="\t")
     print("soak warm cycle3_ms", describe(r["cycle3_ms"] for r in read("soak/rounds.csv") if r["warm"] == "1"))
 
 
