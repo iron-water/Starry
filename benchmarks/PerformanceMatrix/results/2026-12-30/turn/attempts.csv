@@ -1,0 +1,3 @@
+run,status,note,samples,absent
+3,interrupted,runner exited preparing corpus before sample 1; cleaned by root and child file IDs,0,True
+6,failed,preheat repeatedly rented one tree; reached 1/4; fixed by holding distinct leases,140,True

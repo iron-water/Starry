@@ -1,8 +1,10 @@
 # 性能参考矩阵
 
+[2026-12-30 · Starry 0.3.0：调度、发布、批读与存储对照](results/2026-12-30/)
+
 [2026-12-29 · ReFS、WSL2 与 LayerFS 综合对照](results/2026-12-29/) · [上游 130 行成绩](results/2026-12-29/upstream/cases.csv) · [分项对比](results/2026-12-29/pair/items.csv) · [并发与重试](results/2026-12-29/turn/concurrent.csv) · [离线复算](results/2026-12-29/summarize.py)
 
-> **历史与品牌边界**：`results/` 下的归档数据（2026-12-16、2026-12-29 等）均由改名前的 **FuFuReFS**（0.2.x）产生，`paired.csv` 等表的 `faster`/`consistent` 列仍写 `FuFuReFS`，本页保留这些原名与旧提交，不与 **Starry**（0.3.0）新测混算；当前工作树、命令行与 `Trees.*` API 使用 Starry 名称。
+> **历史与品牌边界**：`results/` 下截至 2026-12-29 的历史数据由改名前的 **FuFuReFS**（0.2.x）产生，`paired.csv` 等表的 `faster`/`consistent` 列仍写 `FuFuReFS`，本页保留这些原名与旧提交，不与 **Starry**（0.3.0）新测混算；当前工作树、命令行与 `Trees.*` API 使用 Starry 名称。
 
 ## 2026-12-16 参考数据
 

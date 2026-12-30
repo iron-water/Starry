@@ -1,0 +1,14 @@
+scope,key,by,lines,unique_samples,unique_runs
+event,root_checked,worker,80,80,1
+event,root_empty,worker,80,80,1
+event,subdir_absent,parent,80,80,1
+event,subdir_absent,worker,80,80,1
+event,subdir_created,worker,80,80,1
+tier,main:rows,samples,80,80,1
+tier,main:ok,samples,80,80,1
+tier,main:verified,samples,80,80,1
+tier,main:space_ok,samples,80,80,1
+tier,main:fail,samples,0,80,1
+tier,main:timeout,samples,0,80,1
+tier,main:root_absent,samples,80,80,1
+tier,main:root_empty,samples,80,80,1

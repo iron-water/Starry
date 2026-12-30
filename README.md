@@ -185,6 +185,10 @@ client.Shutdown();            // graceful stop; refuses while leases are active
 - **Signing**: a graceful stop seals idle pool entries into a restart record signed with HMAC-SHA256 using a fresh one-use 32-byte key. The key and state-file identity live only in a DPAPI-protected per-user profile (`%LOCALAPPDATA%\Starry\Daemon\pools`), and the ticket is consumed before any pool directory is touched. A crash or forced kill does not seal; mismatched or unproven entries are reclaimed on the next start.
 - **Stopping**: call `client.Shutdown()` with no active leases, or press `Ctrl+C` in the daemon console. `client.Shutdown()` refuses while leases are active; return, destroy or release them first.
 
+- **Publication**: `Checkpoint(id)` is private. Check `Capabilities().SupportsCheckpointAndPublish`, stop writers and call `CheckpointAndPublish(id, expectedHead, requestId)` for a compare-and-swap on the bound branch. Conflicts keep the candidate private. For a lost reply use `QueryPublication` with the original client, lease, expected head and ID before releasing the lease. Reconcile an unknown outcome instead of blindly resubmitting.
+- **Scheduling**: serial by default, with background refill off. Try `--scheduler parallel --cold-slots 1 --pool-slots 2` separately from `--refill true`. `--capacity` limits idle entries; it cannot guarantee availability. `Return` may retire an unsafe or unadmitted tree; `Destroy` never parks it. Use `--diagnostics <new-file>` in a separate diagnostic run.
+- **Batch reads**: `Trees.ReadFilesBatchAdaptive` uses manifest sizes and bounds outstanding bytes and handles. The existing `ReadFilesBatch` keeps its explicit settings. External tools still access their files directly.
+
 ---
 
 ## Explicit offline security audit (Windows)
@@ -211,12 +215,13 @@ Each `SecurityAuditEntry` records `Owner`, `Group`, `DaclPresent`, `DaclProtecte
 | Platform | Current copy-on-write path | Fallback / status |
 | --- | --- | --- |
 | Windows | ReFS block cloning; ReFS USN journal for incremental sync/checkpoint | NTFS or unsupported volumes use physical copy; USN-dependent paths fall back to full scans. CI: `windows-latest`; self-hosted ReFS workflow. |
-| Linux | Whole-file `FICLONE` on btrfs, XFS with reflink, bcachefs and OCFS2 | Other filesystems (for example ext4) use physical copy. CI: `ubuntu-latest`. btrfs subvolume snapshots and btrfs change tracking are planned, not current. |
+| Linux | Whole-file `FICLONE` on supported volumes. Opt in to btrfs subvolume snapshots with `StoreOptions.UseTreeSnapshots`. | Plain directories and nested subvolumes retain a per-file path. ext4 uses physical copy. The `btrfs.yml` job exercises a private loopback image. |
 | macOS | Per-file APFS `clonefile` | Physical copy elsewhere. Code and tests exist, but no macOS CI job or benchmark yet; directory cloning is planned. |
 
 - **No virtual filesystem**: Starry does not use FUSE, NFS, ProjFS, WinFsp or kernel drivers, and does not mount anything. A delivered workspace is an ordinary directory; external tools read and write it directly.
-- **Store backends**: `Starry.Store` is cross-platform, but some incremental paths are currently ReFS-specific; a capability-based backend interface is planned. Store does not yet deduplicate content across unrelated lineages or materialize only declared subtrees.
-- **Scope of this release**: Starry 0.3.0 is the rename release. Concurrency, direct publish, btrfs/APFS acceleration and Store v3 evolution remain roadmap work and are not claimed as delivered here.
+- **Capabilities**: `Trees.Probe(path).Features` distinguishes file and range clones, snapshots, journals, change stamps and batch I/O. A btrfs stamp or privileged tree search supplies hints only: Starry verifies every file on the read-only candidate before publishing it.
+- **Scoped execution**: `logical.GetExecutionRoot(destination, ["src", "build/output"])` materializes declared inputs, outputs and necessary parents. Declare both sides of renames. `PublishExecution()` does not delete omitted paths. Use a full fork if dependencies are unknown. This is not a process sandbox.
+- **Unrelated imports**: `StoreOptions.CrossLineageStore` accepts a disjoint `ContentStore`. It trades additional verification and cache maintenance for shared extents across independently imported trees. Sub-cluster files cannot share whole ReFS clusters.
 
 CI lives in `.github/workflows/test.yml` (portable build, tests and `dotnet pack` on `windows-latest` and `ubuntu-latest`) and `.github/workflows/refs.yml` (native ReFS tests on a `self-hosted, windows, refs` runner when repository variable `STARRY_REFS_ROOT` or dispatch input `refs_root` is configured; never triggered by pull requests). `scripts/ci/Resolve-RefsRoot.ps1` validates the configured ReFS root before tests run.
 
@@ -224,9 +229,10 @@ CI lives in `.github/workflows/test.yml` (portable build, tests and `dotnet pack
 
 ## Status, roadmap and historical data
 
-- **Starry 0.3.0 is the rename release** from FuFuReFS 0.2.0. It changes names, namespaces, assembly names, repository/CI/Wiki paths and on-disk format identifiers; it makes no new performance claim.
+- **Starry 0.3.0** breaks source and disk identity compatibility with FuFuReFS 0.2.0. Keep old data intact and initialize a new store from an exported tree. Store v3 retains fixed-size Merkle leaves.
 - **Historical benchmark data is sealed**: benchmark records produced before the rename belong to FuFuReFS 0.2.0 (for example the 2026-12-29 paired runs). They are the baseline for the rename, not Starry 0.3.0 measurements, and must not be presented as new Starry performance.
-- **Roadmap is not shipped**: after the Stage 0 rename, the plan's remaining stages cover a backend capability interface; daemon concurrency and direct publish; btrfs acceleration; macOS CI and APFS work; and Store v3 evolution. Targets and acceptance gates in that plan are planned work, not delivered features in this README.
+- [0.3.0 measurements and limitations](benchmarks/PerformanceMatrix/results/2026-12-30/): at 16 clients, parallel dispatch cut the mixed-workload 1 KiB first-read P95 from 7,056 ms to 4.76 ms, but per-wave median throughput fell from 1.67 to 1.39 clients/s with one cold slot. Serial scheduling stays the default. These are local results, not service guarantees. APFS directory cloning awaits validation on real macOS hardware.
+- In the 10k-file W2 loop, the median of three per-round medians for commits 2 through 20 was 25.03 ms (CLR) and 25.16 ms (NativeAOT). First commits took 170.88 and 163.52 ms respectively. Adaptive reading missed its synchronous baseline at 300k × 1 KiB and remains opt-in. [Recompute the results](benchmarks/PerformanceMatrix/results/2026-12-30/README.md).
 
 ---
 

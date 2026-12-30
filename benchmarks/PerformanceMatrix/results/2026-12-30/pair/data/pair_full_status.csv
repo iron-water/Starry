@@ -1,0 +1,3 @@
+source,record_present,ok,started_utc,ended_utc,labels,skip_publication,cleanup_ok,cleanup_outcome,created_roots_count,missing_absent_events_count,r_roots_still_present_count,bad_cleanup_events_count,errors_count,error_summary
+full-run,1,1,2026-12-29T21:40:28Z,2026-12-29T21:56:44Z,r1;r2;r3,0,,,,,,,,
+full-cleanup,1,1,,,,,1,error: RuntimeError('publication clr failed rc=1: '),6,0,0,0,0,

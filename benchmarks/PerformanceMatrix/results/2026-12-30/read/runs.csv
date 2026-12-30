@@ -1,0 +1,4 @@
+attempt,kind,result,driver_sha256,starry_sha256,cells,stages_failed,work_and_root_absent,notes
+1,quick,fail,20df9f360849b9bad8fea8fb6a5d9860619d657290b3e259c44a1b33dc2699ed,3a310ebc2adb4069ef539b155130b68a05da1fa16109e23667ca11b833bfdb53,0,1,True,clone report expected 60 children; actual 61 includes the root. Corrected expectation and checked zero links.
+2,quick,ok,bc84f2b4935d4d136c18551433c9871c6ebfaac83a9de1765c1180222d5282d7,35ccfa32e752b987c32bd226a868d6ee02dee554b82df619a5b757105c6bf7d9,6,0,True,
+3,full,ok,bc84f2b4935d4d136c18551433c9871c6ebfaac83a9de1765c1180222d5282d7,35ccfa32e752b987c32bd226a868d6ee02dee554b82df619a5b757105c6bf7d9,54,0,True,

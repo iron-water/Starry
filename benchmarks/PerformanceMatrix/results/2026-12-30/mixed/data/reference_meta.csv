@@ -1,0 +1,9 @@
+key,value
+fixture,mix-v1
+files_gen0,9520
+bytes_gen0,277821107
+logical_bytes_all_states,5834706229
+unique_blobs,9790
+unique_bytes,484717980
+theoretical_dedup,12.037322
+states,21

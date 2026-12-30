@@ -1,0 +1,3 @@
+dataset,pub_tag,client,driver_runtime,daemon_runtime,run_present,meta_present,rows_present,rows_count,cells,ok_cells,failed_cells,rounds,modes,cycles,scheduler,selftest,trace,run_ok,root_empty_start,root_empty_final,root_identity_ok,fixture_digest_ok,pids_exited,meta_root_empty_final,profile_absent,pids_absent,start_utc,end_utc,driver_wall_ms,status,failures_count
+publication_formal,w2,clr,clr,clr,1,1,1,9,9,9,0,1;2;3,private;legacy;rpc,20,serial,0,0,1,1,1,1,1,1,1,1,1,2026-12-29T21:48:03.9126545Z,2026-12-29T21:49:32.0178568Z,88105.1889,ok,0
+publication_formal,w2,aot,aot,clr,1,1,1,9,9,9,0,1;2;3,private;legacy;rpc,20,serial,0,0,1,1,1,1,1,1,1,1,1,2026-12-29T21:55:11.2363467Z,2026-12-29T21:56:37.7381368Z,86501.7831,ok,0

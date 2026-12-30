@@ -1,0 +1,6 @@
+metric,scope,n_expected,n_r1,n_r2,n_r3,r1_geomean,r2_geomean,r3_geomean,n_cases_used_combined,n_cases_complete_3_rounds,combined_geomean,complete,excluded_cases,status,note
+total_geomean,"26 aligned full workspaces (equal weight, excludes FR1)",26,26,26,26,1.95347693202208,1.85678614196122,1.87419523513154,26,26,1.90466964672704,1,,ok,total = open+exec+commit+close
+lifecycle_geomean,"26 aligned full workspaces (equal weight, excludes FR1)",26,26,26,26,1.32910300958442,1.34778132598871,1.30145282824682,26,26,1.31988534310017,1,,ok,lifecycle = open+commit+close (total - exec)
+with_prep_geomean,"26 aligned full workspaces (equal weight, excludes FR1)",26,26,26,26,0.895191129979572,1.04849166728923,1.00664244934255,26,26,0.988465819825249,1,,ok,with_prep = prep + total
+fr1_direct_read_ratio,FR1 single case (not in geomean),1,1,1,1,0.46741991410093,0.401927609367804,0.486565434330226,3,1,0.46741991410093,1,,ok,direct read call_ms; cold/lf_host
+import_operation_geomean,3 import groups (equal weight),3,3,3,3,1.14982716143394,1.10377949799585,0.479732607537898,3,3,1.09696286010651,1,,ok,operation_ms; cold/lf_host

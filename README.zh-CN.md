@@ -185,6 +185,10 @@ client.Shutdown();            // 优雅关闭；仍有活跃租约时会拒绝
 - **签名**：优雅关闭时，空闲池项会写入一条重启记录，使用一次性的 32 字节随机密钥做 HMAC-SHA256 签名。密钥与状态文件身份只保存在当前用户 DPAPI 保护的本机配置中（`%LOCALAPPDATA%\Starry\Daemon\pools`），并在触碰任何池目录前先消费票据。崩溃或强杀不会封存；不匹配或未经验证的池项会在下次启动时回收。
 - **关闭**：没有活跃租约时调用 `client.Shutdown()`，或在服务控制台按 `Ctrl+C`。`client.Shutdown()` 在仍有租约时会拒绝，需要先归还、销毁或释放租约。
 
+- **发布**：`Checkpoint(id)` 只创建私有代。确认 `Capabilities().SupportsCheckpointAndPublish` 后，停止写入并调用 `CheckpointAndPublish(id, expectedHead, requestId)`。只对绑定分支做比较交换，冲突保留私有代。回复丢失时，在释放租约前用同一客户端、租约、预期头和请求 ID 调用 `QueryPublication`；结果未知则先核对分支和工作区，不要盲目重试。
+- **调度**：默认串行，不在后台补池。可独立指定 `--scheduler parallel --cold-slots 1 --pool-slots 2`，另用 `--refill true` 启用预算补池。`--capacity` 是空闲上限，不是就绪数。`Return` 在不能安全复用时可销毁工作区，`Destroy` 不会转为归还。`--diagnostics <新文件>` 只用于独立诊断轮。
+- **批读**：`Trees.ReadFilesBatchAdaptive` 利用现有清单中的大小分布，限制在途句柄和字节。原 `ReadFilesBatch` 保留调用方指定的策略；外部工具的读写不会经过 Starry。
+
 ---
 
 ## 显式离线安全审计（Windows）
@@ -211,12 +215,13 @@ foreach (var entry in report.Entries)
 | 平台 | 当前写时复制路径 | 回退 / 状态 |
 | --- | --- | --- |
 | Windows | ReFS 块克隆；ReFS USN 日志用于增量同步/检查点 | NTFS 或不支持的卷使用物理复制；依赖 USN 的路径回退为全量扫描。CI：`windows-latest`；另有自托管 ReFS 工作流。 |
-| Linux | btrfs、开启 reflink 的 XFS、bcachefs、OCFS2 上使用整文件 `FICLONE` | 其他文件系统（例如 ext4）使用物理复制。CI：`ubuntu-latest`。btrfs 子卷快照与 btrfs 变更追踪属于计划项，当前未交付。 |
+| Linux | 支持的卷使用整文件 `FICLONE`。可通过 `StoreOptions.UseTreeSnapshots` 显式选择 btrfs 子卷快照。 | 遇到非子卷根或嵌套子卷可走逐文件路径；ext4 使用物理复制。`btrfs.yml` 使用独立回环镜像测试。 |
 | macOS | APFS 逐文件 `clonefile` | 其他情况使用物理复制。代码和测试已存在，但没有 macOS CI 任务或基准；目录克隆属于计划项。 |
 
 - **不是虚拟文件系统**：Starry 不使用 FUSE、NFS、ProjFS、WinFsp 或内核驱动，也不挂载任何目录。交付的工作区就是普通目录，外部工具直接读写。
-- **Store 后端**：`Starry.Store` 跨平台可用，但部分增量路径目前依赖 ReFS；按能力选择后端属于计划项。Store 尚未跨无克隆关系的树去重，也尚未只落地声明的子树。
-- **本版本范围**：Starry 0.3.0 是更名版本。并发、直接发布、btrfs/APFS 加速与 Store v3 演进仍属于路线图工作，本 README 不宣称它们已经落地。
+- **卷能力**：`Trees.Probe(path).Features` 区分文件与区间克隆、快照、日志、变更提示和批读。btrfs 变更号和特权树搜索只提供候选项；发布前仍在只读候选快照上逐文件核验。
+- **声明执行范围**：`logical.GetExecutionRoot(destination, ["src", "build/output"])` 只落地指定的输入、输出与必要父目录。改名要声明两端；`PublishExecution()` 不会删除未选路径。依赖未知时在启动命令前改用完整分叉。这不是进程沙箱。
+- **独立导入去重**：`StoreOptions.CrossLineageStore` 可指定路径互不相交的 `ContentStore`，用额外校验和缓存维护换取不同来源的树共享整簇。ReFS 亚簇文件不受益。
 
 CI 配置位于 `.github/workflows/test.yml`（在 `windows-latest` 与 `ubuntu-latest` 上做便携构建、测试与 `dotnet pack`）和 `.github/workflows/refs.yml`（配置仓库变量 `STARRY_REFS_ROOT` 或手动输入 `refs_root` 后，在 `self-hosted, windows, refs` 运行器上跑真实 ReFS 测试；从不由拉取请求触发）。`scripts/ci/Resolve-RefsRoot.ps1` 会在测试前校验 ReFS 根目录。
 
@@ -224,9 +229,10 @@ CI 配置位于 `.github/workflows/test.yml`（在 `windows-latest` 与 `ubuntu-
 
 ## 项目状态、路线图与历史数据
 
-- **Starry 0.3.0 是更名版本**：从 FuFuReFS 0.2.0 改为 Starry，变更名称、命名空间、程序集名、仓库/CI/Wiki 路径和磁盘格式标识；本版本不提出新的性能声明。
+- **从 FuFuReFS 0.2.0 升级**：Starry 0.3.0 与旧源码及磁盘标识不兼容。保留原库，用导出的文件树初始化新库。Store v3 的固定大小 Merkle 叶格式不变。
 - **历史基准数据已封存**：更名前产生的基准记录属于 FuFuReFS 0.2.0（例如 2026-12-29 的配对测试）。它们是更名的基线，不是 Starry 0.3.0 的测量结果，不能作为 Starry 的新性能对外宣称。
-- **路线图尚未交付**：阶段 0 的更名之后，后续阶段包含后端能力接口、服务并发与直接发布、btrfs 加速、macOS CI/APFS 工作以及 Store v3 演进。其中的目标与验收门槛都是计划项，不是本 README 已交付的功能。
+- [0.3.0 实测和局限](benchmarks/PerformanceMatrix/results/2026-12-30/)：16 路混合负载下，一个冷建槽的并行调度将 1 KiB 首读 P95 从 7,056 ms 降至 4.76 ms，但每波吞吐中位数由 1.67 降至 1.39 客户端/秒，默认仍串行。这是本机实测，不是服务承诺。APFS 目录克隆按计划等 macOS 真机验证。
+- 10k 文件 W2 循环中，第 2–20 次直接发布的三轮中位为 CLR 25.03 ms、NativeAOT 25.16 ms。首次分别为 170.88 和 163.52 ms。30 万 × 1 KiB 的批读策略没有达到同步基线，因此由调用方显式选择。[复算和限制](benchmarks/PerformanceMatrix/results/2026-12-30/README.md)
 
 ---
 

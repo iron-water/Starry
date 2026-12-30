@@ -1,0 +1,249 @@
+{
+  "n_runs_main": 1,
+  "n_runs_smoke": 0,
+  "n_main_rows": 80,
+  "n_smoke_rows": 0,
+  "expected_main_rows": 80,
+  "n_ok": 80,
+  "n_verified": 80,
+  "n_space_ok": 80,
+  "n_fail": 0,
+  "n_timeout": 0,
+  "n_root_absent": 80,
+  "n_root_empty": 80,
+  "verification_scope_full": 80,
+  "unique_sample_ids": true,
+  "abba_plan_ok": true,
+  "cells_expected": 20,
+  "cells_present": 20,
+  "cells_missing": [],
+  "cells_extra": [],
+  "matrix_complete": true,
+  "flags": {
+    "ok": {
+      "true": 80,
+      "false": 0,
+      "empty": 0
+    },
+    "verified": {
+      "true": 80,
+      "false": 0,
+      "empty": 0
+    },
+    "space_ok": {
+      "true": 80,
+      "false": 0,
+      "empty": 0
+    },
+    "root_absent": {
+      "true": 80,
+      "false": 0,
+      "empty": 0
+    },
+    "root_empty": {
+      "true": 80,
+      "false": 0,
+      "empty": 0
+    },
+    "source_matches": {
+      "true": 80,
+      "false": 0,
+      "empty": 0
+    },
+    "source_bytes_equal": {
+      "true": 80,
+      "false": 0,
+      "empty": 0
+    },
+    "manifest_matches": {
+      "true": 80,
+      "false": 0,
+      "empty": 0
+    },
+    "manifest_merkle_matches": {
+      "true": 80,
+      "false": 0,
+      "empty": 0
+    },
+    "manifest_flat_matches": {
+      "true": 0,
+      "false": 80,
+      "empty": 0
+    },
+    "reopen_manifest_equal": {
+      "true": 80,
+      "false": 0,
+      "empty": 0
+    },
+    "base_manifest_matches": {
+      "true": 80,
+      "false": 0,
+      "empty": 0
+    },
+    "oldgen_matches": {
+      "true": 80,
+      "false": 0,
+      "empty": 0
+    },
+    "oldgen_bytes_equal": {
+      "true": 80,
+      "false": 0,
+      "empty": 0
+    },
+    "payload_matches": {
+      "true": 80,
+      "false": 0,
+      "empty": 0
+    },
+    "payload_bytes_equal": {
+      "true": 80,
+      "false": 0,
+      "empty": 0
+    },
+    "base_owner_unchanged_lcn": {
+      "true": 80,
+      "false": 0,
+      "empty": 0
+    },
+    "base_owner_unchanged_file": {
+      "true": 80,
+      "false": 0,
+      "empty": 0
+    },
+    "integrity_healthy": {
+      "true": 80,
+      "false": 0,
+      "empty": 0
+    },
+    "old_owner_absent_after_gc": {
+      "true": 80,
+      "false": 0,
+      "empty": 0
+    },
+    "new_owner_after_gc_same": {
+      "true": 80,
+      "false": 0,
+      "empty": 0
+    },
+    "new_owner_absent_after_gc": {
+      "true": 80,
+      "false": 0,
+      "empty": 0
+    },
+    "post_gc_newgen_matches": {
+      "true": 80,
+      "false": 0,
+      "empty": 0
+    },
+    "post_gc_integrity_healthy": {
+      "true": 80,
+      "false": 0,
+      "empty": 0
+    },
+    "gc1_complete": {
+      "true": 80,
+      "false": 0,
+      "empty": 0
+    },
+    "gc2_complete": {
+      "true": 80,
+      "false": 0,
+      "empty": 0
+    },
+    "workspace_matches": {
+      "true": 40,
+      "false": 0,
+      "empty": 0
+    },
+    "workspace_bytes_equal": {
+      "true": 40,
+      "false": 0,
+      "empty": 0
+    }
+  },
+  "digest_checks": {
+    "payload_flat_eq_expected": 80,
+    "payload_merkle_eq_expected": 80,
+    "payload_tree_eq_expected": 80,
+    "source_flat_eq_expected_orig": 80,
+    "source_merkle_eq_expected_orig": 80,
+    "oldgen_flat_eq_expected_orig": 80,
+    "oldgen_merkle_eq_expected_orig": 80,
+    "oldgen_tree_eq_expected_orig": 80,
+    "manifest_sha_eq_expected_merkle": 80,
+    "manifest_sha_neq_expected_flat": 80,
+    "workspace_flat_eq_expected": 40,
+    "workspace_merkle_eq_expected": 40,
+    "workspace_tree_eq_expected": 40
+  },
+  "high_variance_total_ms": [],
+  "consistent_store_dll_sha256": true,
+  "value_store_dll_sha256": "41E6FC242F0B4C461BE84547D08B668F0CECCFEDBB40780AD74DB7B133A94DC7",
+  "consistent_core_dll_sha256": true,
+  "value_core_dll_sha256": "7FDAABD9FB12CA2389795A4B6772AF2BBBE4F61414AF9472030324AD9ABE169E",
+  "consistent_expected_sha256": true,
+  "value_expected_sha256": "173D01C8271BDDB3EBD274E9957AB28C793A99B46D3D18C3CE1603E45FDD0449",
+  "git_head": "e13604b8f8559c881121f38c111f75f839e45e06",
+  "dotnet": "11.0.101",
+  "os_family": "windows",
+  "runs": [
+    {
+      "tier": "main",
+      "run_id": "20261229-223745",
+      "status": "ok",
+      "n_rows": "80",
+      "n_ok": "80",
+      "n_verified": "80",
+      "n_space_ok": "80",
+      "n_fail": "0",
+      "n_timeout": "0",
+      "n_root_empty": "80",
+      "note": "runner_events=run_start,build_start,build_end,expected_ready,driver_start,driver_exit"
+    }
+  ],
+  "cleanup_events": {
+    "root_checked": {
+      "lines": 80,
+      "unique_samples": 80
+    },
+    "root_empty": {
+      "lines": 80,
+      "unique_samples": 80
+    },
+    "subdir_absent": {
+      "lines": 160,
+      "unique_samples": 80
+    },
+    "subdir_created": {
+      "lines": 80,
+      "unique_samples": 80
+    }
+  },
+  "data_dir_files": {
+    "runs.csv": {
+      "rows": 1,
+      "bytes": 973,
+      "sha256": "c2b6d3b0b2739ba969c0cc909c62361e93474d63e292c8e2abf6815b98a8aafa"
+    },
+    "samples.csv": {
+      "rows": 80,
+      "bytes": 170201,
+      "sha256": "80495dce75c38d9129329fe8ee21b16eedf483bad7c11f8771e450d5fc1464bb"
+    },
+    "space.csv": {
+      "rows": 600,
+      "bytes": 124179,
+      "sha256": "a96da3de9ee8340318445f435865c2b84816da9c153a1590f36d6d605d1f528c"
+    },
+    "lcns.csv": {
+      "rows": 880,
+      "bytes": 170865,
+      "sha256": "e41d62b94517129dd0bb4bed66e1197e7760fb38f88ac4a310dce0a82e1998b8"
+    },
+    "cleanup_events.csv": {
+      "rows": 400,
+      "bytes": 26192,
+      "sha256": "7f83d71cf146385fe927c2cccb57e0c0fcdd5307a4ed91b15fba8357a2ecac4e"
+    }
+  }
+}

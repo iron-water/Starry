@@ -1,0 +1,10 @@
+dataset,pub_tag,scope,metric,numerator_ms,denominator_ms,ratio
+publication_formal,w2,w2/aot,rpc/legacy,25.1621,152.1451,0.165382256806167
+publication_formal,w2,w2/aot,rpc/private,25.1621,20.8468,1.20700059481551
+publication_formal,w2,w2/aot,legacy/private,152.1451,20.8468,7.29824721300152
+publication_formal,w2,w2/clr,rpc/legacy,25.0307,139.8953,0.178924524269221
+publication_formal,w2,w2/clr,rpc/private,25.0307,20.2991,1.23309407806257
+publication_formal,w2,w2/clr,legacy/private,139.8953,20.2991,6.89169963200339
+publication_formal,w2,w2/aot-clr,private,20.8468,20.2991,1.02698149179028
+publication_formal,w2,w2/aot-clr,legacy,152.1451,139.8953,1.08756405683393
+publication_formal,w2,w2/aot-clr,rpc,25.1621,25.0307,1.00524955354824

@@ -1,0 +1,7 @@
+dataset,pub_tag,client,mode,rounds_expected,n_rounds_valid,n_rounds_all,round_medians_commit_ms,round_medians_all_commit_ms,median_commit_ms,n_later_total,median_first_cycle_ms,median_exec_ms,median_cell_wall_no_prep_ms,target_ms,target_pass,pass_reason,all_cells_valid,status
+publication_formal,w2,aot,private,1;2;3,3,3,18.5439;22.3405;20.8468,18.5439;22.3405;20.8468,20.8468,57,152.2498,72.7468,4174.2809,,,reference,1,ok
+publication_formal,w2,aot,legacy,1;2;3,3,3,149.5609;155.8357;152.1451,149.5609;155.8357;152.1451,152.1451,57,291.9343,68.217,6686.2793,,,reference,1,ok
+publication_formal,w2,aot,rpc,1;2;3,3,3,25.1621;26.6858;23.9477,25.1621;26.6858;23.9477,25.1621,57,163.5225,69.082,4269.2968,40,1,pass,1,ok
+publication_formal,w2,clr,private,1;2;3,3,3,20.2929;20.2991;21.4782,20.2929;20.2991;21.4782,20.2991,57,148.8066,71.1387,4177.9687,,,reference,1,ok
+publication_formal,w2,clr,legacy,1;2;3,3,3,144.3438;139.8953;131.9327,144.3438;139.8953;131.9327,139.8953,57,249.5172,71.216,6467.3779,,,reference,1,ok
+publication_formal,w2,clr,rpc,1;2;3,3,3,29.352;25.0307;24.8025,29.352;25.0307;24.8025,25.0307,57,170.8804,68.6225,4326.1891,40,1,pass,1,ok
