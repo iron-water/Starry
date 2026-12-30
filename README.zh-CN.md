@@ -248,6 +248,18 @@ CI 配置位于 `.github/workflows/test.yml`（在 `windows-latest` 与 `ubuntu-
 
 ---
 
+## 版本管理
+
+四个产品项目共用 `build/Version.props`。每次克隆后运行 `pwsh -NoProfile -File eng/git/install-hooks.ps1`，在当前仓库启用日常递增。稳定版提交涉及 `src/`、`tests/`、`build/` 或根构建配置时，补丁号自动加一。纯文档、基准、手动改号和预发布版本保持原值。临时设置 `STARRY_SKIP_VERSION_BUMP=1` 可以跳过一次递增。
+
+| 用途 | 例子 | 操作与验证 |
+|---|---|---|
+| 日常 | `0.3.0 → 0.3.1` | 提交钩子自动递增，常规 CI，不触发发布 |
+| 小版本 | `0.3.1 → 0.4.0` | `pwsh -File eng/version.ps1 -Bump minor`，Windows 发布候选 |
+| 大版本 | `0.4.2 → 1.0.0` | `pwsh -File eng/version.ps1 -Bump major`，Windows 和 Linux 发布候选 |
+
+`pwsh -File eng/version.ps1` 查看版本，升级时加 `-DryRun` 可预览。`eng/ci/detect-release.ps1` 对照已有 `vX.Y.Z` 标签判定资格。候选检查仅由显式标签或手动运行触发，未经授权不会创建标签或发布包。普通 CI 继续验证 Windows 和 Linux。
+
 ## 构建、测试与 CI
 
 ```sh

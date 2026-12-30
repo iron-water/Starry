@@ -248,6 +248,18 @@ Detailed guides, option tables, platform limits and architecture notes live in t
 
 ---
 
+## Versioning
+
+The four product projects share `build/Version.props`. Run `pwsh -NoProfile -File eng/git/install-hooks.ps1` once per clone. On stable versions the repository hooks increment the patch for commits touching `src/`, `tests/`, `build/` or root build inputs. Documentation, benchmarks, explicit version edits and prereleases keep their version. Set `STARRY_SKIP_VERSION_BUMP=1` to skip an increment.
+
+| Change | Example | How it works |
+|---|---|---|
+| Daily | `0.3.0 → 0.3.1` | Automatic patch increment, ordinary CI only |
+| Minor | `0.3.1 → 0.4.0` | `pwsh -File eng/version.ps1 -Bump minor`, Windows release candidate |
+| Major | `0.4.2 → 1.0.0` | `pwsh -File eng/version.ps1 -Bump major`, Windows and Linux release candidate |
+
+Run `pwsh -File eng/version.ps1` to see the version. Add `-DryRun` to preview a bump. `eng/ci/detect-release.ps1` compares the candidate with existing `vX.Y.Z` tags. Explicit tags and manual dispatches run candidate checks. These checks leave tagging and publication to the maintainer. Regular CI still tests both platforms.
+
 ## Build, test and CI
 
 ```sh
