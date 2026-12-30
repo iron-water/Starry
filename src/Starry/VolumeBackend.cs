@@ -77,7 +77,7 @@ public static partial class Trees
         public CloneReport CopyFile(in FileMeta file, uint cluster, CloneOptions options, ref byte[]? buffer,
             bool verifyExactSize, Meter? meter, CancellationToken ct) =>
             CopyFileWindows(file.SourcePath, file.DestPath, file.Length, file.FileTimeUtc, file.IsSparse,
-                cluster, options, ref buffer, verifyExactSize, meter, ct);
+                cluster, options, ref buffer, verifyExactSize, meter, ct, creationFileTime: file.CreationFileTime);
 
         public bool TryCloneRange(in RangeRequest request, ref int fallbacks, CancellationToken ct)
         {
@@ -157,7 +157,7 @@ public static partial class Trees
             bool verifyExactSize, Meter? meter, CancellationToken ct) =>
             OperatingSystem.IsWindows()
                 ? CopyFileWindows(file.SourcePath, file.DestPath, file.Length, file.FileTimeUtc, file.IsSparse,
-                    0, options, ref buffer, verifyExactSize, meter, ct)
+                    0, options, ref buffer, verifyExactSize, meter, ct, creationFileTime: file.CreationFileTime)
                 : CopyFilePhysicalPortable(file.SourcePath, file.DestPath, file.LastWriteUtc, options, buffer, meter, ct);
     }
 }

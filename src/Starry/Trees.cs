@@ -11,12 +11,13 @@ public static partial class Trees
     private const int LargeCopyPreallocThreshold = 64 * 1024;
     private const int FlatDirectoryChunkSize = 16;
 
-    private readonly record struct FileMeta(string SourcePath, string DestPath, long Length, long FileTimeUtc, DateTime LastWriteUtc, bool IsSparse);
+    private readonly record struct FileMeta(string SourcePath, string DestPath, long Length, long FileTimeUtc, DateTime LastWriteUtc, bool IsSparse,
+        long CreationFileTime = 0);
     private readonly record struct LinkMeta(string SourcePath, string DestPath, bool IsDirectory);
     private readonly record struct DirWork(string SourceDir, string DestDir, string? LongSourceDir, string? LongDestDir, bool SnapshotOnly = false);
     // Normalized source entry: IsDirectory is the raw attribute so links still know whether they name a directory.
     private readonly record struct SourceItem(bool IsDirectory, bool IsLink, bool IsSparse, string Name, long Length,
-        long FileTimeUtc, DateTime LastWriteUtc, Guid? FileId);
+        long FileTimeUtc, DateTime LastWriteUtc, Guid? FileId, long CreationFileTime);
     // Known/enumerated destination metadata for SyncCompareMode.FileId. FileId is null when unavailable.
     private readonly record struct DestMeta(bool IsDir, bool IsLink, long Length, long FileTimeUtc, DateTime LastWriteUtc, Guid? FileId);
 
@@ -35,7 +36,8 @@ public static partial class Trees
         var info = new FileInfo(src);
         var stamp = info.LastWriteTimeUtc;
         var file = new FileMeta(Native.LongPath(src), Native.LongPath(dest), info.Length,
-            OperatingSystem.IsWindows() ? stamp.ToFileTimeUtc() : 0, stamp, attrs.HasFlag(FileAttributes.SparseFile));
+            OperatingSystem.IsWindows() ? stamp.ToFileTimeUtc() : 0, stamp, attrs.HasFlag(FileAttributes.SparseFile),
+            OperatingSystem.IsWindows() ? info.CreationTimeUtc.ToFileTimeUtc() : 0);
         byte[]? buffer = null;
         try
         {
@@ -187,7 +189,8 @@ public static partial class Trees
                         bool isDir = e.IsDirectory, isLink = attrs.HasFlag(FileAttributes.ReparsePoint);
                         var lw = e.LastWriteTimeUtc;
                         return new(isDir, isLink, attrs.HasFlag(FileAttributes.SparseFile), e.FileName.ToString(),
-                            isDir || isLink ? 0L : e.Length, isDir || isLink ? 0L : lw.ToFileTime(), lw.UtcDateTime, null);
+                            isDir || isLink ? 0L : e.Length, isDir || isLink ? 0L : lw.ToFileTime(), lw.UtcDateTime, null,
+                            OperatingSystem.IsWindows() && !isDir && !isLink ? e.CreationTimeUtc.ToFileTime() : 0);
                     },
                     AllEntries);
                 foreach (var entry in local.Clock?.Enumerate(entries) ?? entries) Handle(entry, ref buffer);
@@ -201,7 +204,7 @@ public static partial class Trees
                 {
                     var attrs = item.Attributes;
                     Handle(new(attrs.HasFlag(FileAttributes.Directory), item.Link, attrs.HasFlag(FileAttributes.SparseFile), item.Name,
-                        item.Length, UtcToFileTime(item.UtcTicks), new DateTime(item.UtcTicks, DateTimeKind.Utc), item.Id), ref buffer);
+                        item.Length, UtcToFileTime(item.UtcTicks), new DateTime(item.UtcTicks, DateTimeKind.Utc), item.Id, item.CreationFileTime), ref buffer);
                 }
             }
 
@@ -271,7 +274,7 @@ public static partial class Trees
 
                 var meta = new FileMeta(win ? dir.LongSourceDir + "\\" + e.Name : Path.Combine(dir.SourceDir, e.Name),
                     win ? dir.LongDestDir + "\\" + e.Name : Path.Combine(dir.DestDir, e.Name),
-                    e.Length, fileTime, stamp, e.IsSparse);
+                    e.Length, fileTime, stamp, e.IsSparse, e.CreationFileTime);
                 // Publish small batches during enumeration. Keep copying locally once enough work is queued.
                 if (workers == 1 || batch == null && (!dirQueue.IsEmpty || Volatile.Read(ref pending) >= workers * 2))
                 {
@@ -394,7 +397,8 @@ public static partial class Trees
                 }
                 RemoveExisting(local.Clock, b.FullName, false, false, false);
                 var meta = new FileMeta(Native.LongPath(a.FullName), Native.LongPath(b.FullName), a.Length,
-                    a.LastWriteTimeUtc.ToFileTimeUtc(), a.LastWriteTimeUtc, a.Attributes.HasFlag(FileAttributes.SparseFile));
+                    a.LastWriteTimeUtc.ToFileTimeUtc(), a.LastWriteTimeUtc, a.Attributes.HasFlag(FileAttributes.SparseFile),
+                    win ? a.CreationTimeUtc.ToFileTimeUtc() : 0);
                 CopyEntry(meta, cluster, o, ref buffer, local, cts.Token);
             }
         }
@@ -445,7 +449,7 @@ public static partial class Trees
                 known = knownDestination!.ChildrenOf(relativeDir);
             }
 
-            var srcEntries = new FileSystemEnumerable<(string Name, bool IsDir, bool IsLink, bool IsSparse, long Length, long FileTimeUtc, DateTime LastWriteUtc)>(
+            var srcEntries = new FileSystemEnumerable<(string Name, bool IsDir, bool IsLink, bool IsSparse, long Length, long FileTimeUtc, DateTime LastWriteUtc, long CreationFileTime)>(
                 dir.SourceDir,
                 static (ref FileSystemEntry e) =>
                 {
@@ -454,7 +458,8 @@ public static partial class Trees
                     bool isLink = attrs.HasFlag(FileAttributes.ReparsePoint);
                     var lw = e.LastWriteTimeUtc;
                     return (e.FileName.ToString(), isDir, isLink, attrs.HasFlag(FileAttributes.SparseFile),
-                        isDir || isLink ? 0L : e.Length, isDir || isLink ? 0L : lw.ToFileTime(), lw.UtcDateTime);
+                        isDir || isLink ? 0L : e.Length, isDir || isLink ? 0L : lw.ToFileTime(), lw.UtcDateTime,
+                        OperatingSystem.IsWindows() && !isDir && !isLink ? e.CreationTimeUtc.ToFileTime() : 0);
                 },
                 AllEntries);
 
@@ -525,7 +530,7 @@ public static partial class Trees
                     continue;
                 }
                 if (hadDest) RemoveExisting(local.Clock, dp, dst.IsDir, dst.IsLink, countDeleted: false);
-                var meta = new FileMeta(win ? Native.LongPath(sp) : sp, win ? Native.LongPath(dp) : dp, s.Length, s.FileTimeUtc, s.LastWriteUtc, s.IsSparse);
+                var meta = new FileMeta(win ? Native.LongPath(sp) : sp, win ? Native.LongPath(dp) : dp, s.Length, s.FileTimeUtc, s.LastWriteUtc, s.IsSparse, s.CreationFileTime);
                 CopyEntry(meta, cluster, o, ref buffer, local, cts.Token);
             }
 
@@ -564,7 +569,7 @@ public static partial class Trees
 
     private static CloneReport CopyFileWindows(string longSrc, string longDest, long hintSize, long fileTimeUtc,
         bool isSparse, uint cluster, CloneOptions options, ref byte[]? buffer, bool verifyExactSize, Meter? meter, CancellationToken ct,
-        ManifestCopyWorker? track = null, FileAttributes? restore = null)
+        ManifestCopyWorker? track = null, FileAttributes? restore = null, long creationFileTime = 0)
     {
         ct.ThrowIfCancellationRequested();
         FileAttributes sourceFlags = default;
@@ -587,7 +592,7 @@ public static partial class Trees
             {
                 if (track != null) track.DestinationId = Native.TryFileIdentity(output);
                 return CopyContentsWindows(input, output, hintSize, fileTimeUtc, isSparse, cluster, options, ref buffer,
-                    verifyExactSize, meter, ct, restore: restore);
+                    verifyExactSize, meter, ct, restore: restore, creationFileTime: creationFileTime);
             }
         }
         catch
@@ -599,7 +604,7 @@ public static partial class Trees
 
     private static CloneReport CopyContentsWindows(SafeFileHandle input, SafeFileHandle output, long hintSize, long fileTimeUtc,
         bool isSparse, uint cluster, CloneOptions options, ref byte[]? buffer, bool verifyExactSize, Meter? meter, CancellationToken ct,
-        TreeEntry? captured = null, FileAttributes? restore = null)
+        TreeEntry? captured = null, FileAttributes? restore = null, long creationFileTime = 0)
     {
         if (options.Mode == CloneMode.PhysicalCopy) cluster = 0;
         long cloneThreshold = cluster == 0 ? long.MaxValue : Math.Max((long)cluster, options.SmallFileBytes);
@@ -650,7 +655,7 @@ public static partial class Trees
         if (size == 0 || copied)
         {
             if (restoreTime)
-                using (meter?.Time(Phase.Timestamps)) Native.SetLastWriteTime(output, fileTimeUtc, restore);
+                using (meter?.Time(Phase.Timestamps)) Native.SetLastWriteTime(output, fileTimeUtc, restore, creationFileTime);
             return new(1, 0, 0, 0, size, 0);
         }
 
@@ -682,7 +687,7 @@ public static partial class Trees
         }
 
         if (restoreTime)
-            using (meter?.Time(Phase.Timestamps)) Native.SetLastWriteTime(output, fileTimeUtc, restore);
+            using (meter?.Time(Phase.Timestamps)) Native.SetLastWriteTime(output, fileTimeUtc, restore, creationFileTime);
         return new(1, 0, 0, cloned, size - cloned, limit);
     }
 

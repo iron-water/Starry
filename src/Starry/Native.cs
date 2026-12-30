@@ -331,11 +331,12 @@ internal static unsafe class Native
         _ = SetSparseIo(handle, SetSparseCode, ref buf, sizeof(FileSetSparseBuffer), 0, 0, out _, 0);
     }
 
-    internal static void SetLastWriteTime(SafeFileHandle handle, long fileTimeUtc, FileAttributes? attributes = null)
+    internal static void SetLastWriteTime(SafeFileHandle handle, long fileTimeUtc, FileAttributes? attributes = null,
+        long creationFileTime = 0)
     {
-        // Zero fields leave CreationTime/LastAccessTime/ChangeTime/Attributes untouched without extra FCB state updates.
+        // FileBasicInfo leaves zero fields alone. Historical manifests lack a creation time.
         // Explicitly empty portable flags must clear the default archive bit. Zero means leave unchanged.
-        var info = new FileBasicInfo { LastWriteTime = fileTimeUtc,
+        var info = new FileBasicInfo { CreationTime = creationFileTime, LastWriteTime = fileTimeUtc,
             FileAttributes = attributes is null ? 0u : (uint)(attributes == 0 ? FileAttributes.Normal : attributes.Value) };
         Check(SetBasicInfo(handle, 0 /* FileBasicInfo */, ref info, sizeof(FileBasicInfo)));
     }

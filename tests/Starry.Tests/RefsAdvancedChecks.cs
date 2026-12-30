@@ -222,6 +222,7 @@ internal static class RefsAdvancedChecks
             FlushFileBuffers(h);
         }
         static string Sha256File(string p) { using var s = File.OpenRead(p); return Convert.ToHexString(SHA256.HashData(s)); }
+        File.SetCreationTimeUtc(src, new DateTime(2021, 1, 2, 3, 4, 5, DateTimeKind.Utc));
         string expectedSha = Sha256File(src);
 
         string dst = Path.Combine((crossDir ?? dir).FullName, "sparse_copy.bin");
@@ -238,6 +239,7 @@ internal static class RefsAdvancedChecks
         Check(!report.UsedBlockCloning && report.CopiedBytes == logicalSize &&
               new FileInfo(dst).Length == logicalSize &&
               File.GetAttributes(dst).HasFlag(FileAttributes.SparseFile) &&
+              File.GetCreationTimeUtc(src) == File.GetCreationTimeUtc(dst) &&
               verifyA.SequenceEqual(chunkA) && verifyB.SequenceEqual(chunkB) &&
               Sha256File(dst) == expectedSha,
             "sparse physical copy preserves exact logical size, sparse attribute, payload blocks and SHA-256");

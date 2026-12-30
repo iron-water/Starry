@@ -27,6 +27,7 @@ try
     SecurityAuditChecks.Run(tmp.CreateSubdirectory("audit"));
     BatchReadChecks.Run(tmp.CreateSubdirectory("batch-read"));
     RefsAdvancedChecks.RunPortable(tmp.CreateSubdirectory("refs-advanced"));
+    CreationTimeChecks.Run(tmp.CreateSubdirectory("creation"), CloneMode.PhysicalCopy);
     Portable(tmp);
     FeatureChecks.Basics(tmp.CreateSubdirectory("features"));
     FeatureChecks.Manifest(tmp.CreateSubdirectory("manifest"));
@@ -46,6 +47,7 @@ try
             FidelityChecks.Run(real.CreateSubdirectory("fidelity"));
             SecurityAuditChecks.Run(real.CreateSubdirectory("audit"));
             BatchReadChecks.Run(real.CreateSubdirectory("batch-read"));
+            CreationTimeChecks.Run(real.CreateSubdirectory("creation"), CloneMode.RequireBlockClone);
             NativeClones(real, tmp, caps, args.Contains("--quota"));
             if (OperatingSystem.IsWindows()) WindowsCopyChecks(real.CreateSubdirectory("chunk"), checked((int)caps.ClusterBytes));
             RefsAdvancedChecks.RunNative(real.CreateSubdirectory("refs-advanced"), tmp, caps);
@@ -331,6 +333,13 @@ static void DirectoryLink(string link, string target)
 static void Clean(DirectoryInfo dir)
 {
     if (!dir.Attributes.HasFlag(FileAttributes.ReparsePoint))
-        foreach (var entry in dir.EnumerateFileSystemInfos()) { if (entry is DirectoryInfo child) Clean(child); else entry.Delete(); }
+        foreach (var entry in dir.EnumerateFileSystemInfos())
+        {
+            if (entry is DirectoryInfo child) { Clean(child); continue; }
+            // Git marks loose objects read-only. Never adjust a link's target during cleanup.
+            if (OperatingSystem.IsWindows() && (entry.Attributes & (FileAttributes.ReadOnly | FileAttributes.ReparsePoint)) == FileAttributes.ReadOnly)
+                entry.Attributes &= ~FileAttributes.ReadOnly;
+            entry.Delete();
+        }
     dir.Delete();
 }

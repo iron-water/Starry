@@ -9,7 +9,7 @@ namespace Starry;
 // Read it with the directory metadata, avoiding a second open/query/close for every entry.
 internal static class DirectoryIdentities
 {
-    internal readonly record struct Entry(string Name, FileAttributes Attributes, Guid? Id, long Length, long UtcTicks)
+    internal readonly record struct Entry(string Name, FileAttributes Attributes, Guid? Id, long Length, long UtcTicks, long CreationFileTime = 0)
     {
         internal bool Directory => (Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == FileAttributes.Directory;
         internal bool Link => (Attributes & FileAttributes.ReparsePoint) != 0;
@@ -26,7 +26,7 @@ internal static class DirectoryIdentities
             Guid? id = OperatingSystem.IsWindows() ? Native.FileIdentity(item.FullName) : null;
             visit(new(item.Name, item.Attributes, id,
                 item is FileInfo f && !item.Attributes.HasFlag(FileAttributes.ReparsePoint) ? f.Length : 0,
-                item.LastWriteTimeUtc.Ticks));
+                item.LastWriteTimeUtc.Ticks, OperatingSystem.IsWindows() ? item.CreationTimeUtc.ToFileTimeUtc() : 0));
         }
     }
 
@@ -64,7 +64,8 @@ internal static class DirectoryIdentities
                         var id = new Guid(span.Slice(72, 16));
                         if (id == Guid.Empty) throw new InvalidDataException("No usable file ID.");
                         visit(new(new string(chars), (FileAttributes)BitConverter.ToUInt32(span[56..]), id,
-                            BitConverter.ToInt64(span[40..]), DateTime.FromFileTimeUtc(BitConverter.ToInt64(span[24..])).Ticks));
+                            BitConverter.ToInt64(span[40..]), DateTime.FromFileTimeUtc(BitConverter.ToInt64(span[24..])).Ticks,
+                            BitConverter.ToInt64(span[8..])));
                     }
                     if (next == 0) break;
                     offset += next;

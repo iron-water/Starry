@@ -74,7 +74,7 @@ public sealed record CloneOptions
     internal bool CompareFileId => SyncCompare == SyncCompareMode.FileId;
     public int MaxParallelism { get; init; } = Math.Min(Environment.ProcessorCount, 8);
     public LinkMapping? Links { get; init; }
-    /// <summary>Preserve source file last-write timestamps (default true). Set false for ephemeral copies where mtime is unused.</summary>
+    /// <summary>Preserve last-write times and, on Windows, creation times of copied files (default true).</summary>
     public bool PreserveTimestamps { get; init; } = true;
     /// <summary>Upper bound for per-worker physical copy buffer size in bytes (default 1 MiB).</summary>
     public int CopyBufferBytes { get; init; } = DefaultCopyBufferBytes;
