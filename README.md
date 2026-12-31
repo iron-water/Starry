@@ -2,7 +2,9 @@
 
 **Real, versioned project workspaces for `.NET 11` — cross-platform copy-on-write directory cloning and Store v4 snapshots, without virtual drives, FUSE/NFS/ProjFS layers, or a required background service.**
 
-Starry 0.3.0 is the renamed continuation of FuFuReFS 0.2.0. It gives AI coding agents, parallel test runners and build pipelines isolated, ordinary folders on disk, then adds local branches, snapshots, merges and safe recycling through **Starry.Store**. Cloning uses each filesystem's native copy-on-write path when available and falls back to safe copying otherwise; ReFS is one Windows backend, not the product boundary.
+Starry 0.4.0 introduces Store v4. Agents and build runners can edit independent project states in one store and borrow real directories from a bounded pool for compilers and tests. The core library uses native copy-on-write cloning where supported and falls back to ordinary copies elsewhere.
+
+**Upgrading from Store v3?** Keep your old store and export the files you need with the previous version. Initialize a new store in an empty directory. Store v4 rejects older stores and has no in-place conversion.
 
 **English** · [简体中文](README.zh-CN.md) · [English Wiki](https://github.com/iron-water/Starry/wiki/English) · [中文 Wiki](https://github.com/iron-water/Starry/wiki) · [License](LICENSE)
 
@@ -38,7 +40,13 @@ All four production projects target `net11.0` and set `<IsAotCompatible>true</Is
 
 ## Quick Start
 
-Requires the [.NET 11 SDK](https://dotnet.microsoft.com/) and `net11.0+`:
+Use the [.NET 11 SDK](https://dotnet.microsoft.com/) and target `net11.0` or later. Download both `.nupkg` files from [v0.4.0](https://github.com/iron-water/Starry/releases/tag/v0.4.0) to a directory named `feed`. Use this directory as a local NuGet source for both packages. The `Starry` package on nuget.org belongs to another project.
+
+```sh
+dotnet package add Starry.Store --version 0.4.0 --source ./feed --project MyApp/MyApp.csproj
+```
+
+To reference the projects directly, clone the repository.
 
 ```sh
 git clone https://github.com/iron-water/Starry.git
@@ -130,6 +138,12 @@ var created = store.TryUpdateRef(new RefName("scope/test"), null, first);
 ```
 
 ---
+
+## Execution slots
+
+Mark compiler output paths as `EntryPolicy.Derived`. With the `dotnet-msbuild` toolchain key, even `DerivedPolicy.Trust` clears affected project outputs after deletions, renames and project definition changes. Shared `.props` or `.targets` edits clear derived outputs across the slot. Ordinary edits to existing source files keep incremental output. After a command changes tracked inputs, default and MSBuild leases discard outputs of uncertain origin on the next handoff.
+
+Each live lease has a 64-port range from `PortStart` to `PortEnd`. Pools sharing the OS named-object namespace coordinate those assignments across projects and processes. Applications must still handle bind errors from unrelated programs. Call `BorrowAsync` with `requireClean: true` when verification requires a fresh directory.
 
 ## Explicit cold batch reads
 
@@ -282,4 +296,4 @@ dotnet run --project tests/Starry.Store.Tests --no-build -c Release -- --refs R:
 
 ## License
 
-Licensed under [APACHE2.0NC-1.0](LICENSE) (`SPDX-License-Identifier: LicenseRef-APACHE2.0NC-1.0`) — Apache 2.0 terms with an Anthropic exclusion.
+[MIT License](LICENSE)

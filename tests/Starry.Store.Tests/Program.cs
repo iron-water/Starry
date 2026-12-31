@@ -1,6 +1,12 @@
 using Starry;
 using Starry.Store;
 
+if (args is ["--slot-ports", var portRoot])
+{
+    await SlotChecks.PortChild(portRoot);
+    return;
+}
+
 if (args is ["--slot-crash", var crashRoot])
 {
     await SlotChecks.CrashChild(crashRoot);

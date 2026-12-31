@@ -10,12 +10,14 @@ public enum DerivedPolicy { Trust, CleanAffected, CleanAll }
 [JsonConverter(typeof(JsonStringEnumConverter<SlotPhase>))]
 internal enum SlotPhase { Switching, Leased, Idle, Isolated }
 internal sealed record SlotRecord(string Id, SlotKey Key, GenerationId Current, string? Affinity, SlotPhase Phase,
-    string PolicyVersion, Guid? Identity = null);
+    string PolicyVersion, Guid? Identity = null, bool OutputsMatchInputs = false);
 
 /// <summary>A bounded set of private projections. The lock lives outside the command's tree
 /// and spans validation, switching, the lease and return, including across processes.</summary>
 public sealed class SlotPool : IAsyncDisposable
 {
+    private const int RangeCount = 512;
+    internal const int PortsPerLease = 64;
     private readonly SnapshotStore store;
     private readonly string root;
     private readonly int capacity;
@@ -35,7 +37,7 @@ public sealed class SlotPool : IAsyncDisposable
         this.store = store;
         this.seed = seed;
         this.capacity = capacity ?? Math.Max(2, Environment.ProcessorCount / 4);
-        if (this.capacity is < 1 or > 512) throw new ArgumentOutOfRangeException(nameof(capacity));
+        if (this.capacity is < 1 or > RangeCount) throw new ArgumentOutOfRangeException(nameof(capacity));
         this.root = Trees.PrivateDirectory(store.CheckRoot(root));
         using var gate = AtomicFiles.Lock(Path.Combine(this.root, "pool.lock"), default);
         string config = Path.Combine(this.root, "pool.json");
@@ -77,10 +79,14 @@ public sealed class SlotPool : IAsyncDisposable
                 {
                     try
                     {
-                        var policy = EffectivePolicy(key.Toolchain, derived);
-                        return Prepare(winner, target, key, affinity, policy, requireClean, ct);
+                        if (winner.TryReservePorts(ct))
+                        {
+                            var policy = EffectivePolicy(key.Toolchain, derived);
+                            return Prepare(winner, target, key, affinity, policy, requireClean, ct);
+                        }
                     }
-                    catch { winner.Guard.Dispose(); throw; }
+                    catch { winner.Dispose(); throw; }
+                    winner.Dispose(); // All ranges are busy. Retry without holding a projection lock.
                 }
                 await Task.Delay(25, ct).ConfigureAwait(false);
             }
@@ -88,7 +94,46 @@ public sealed class SlotPool : IAsyncDisposable
         catch { admission.Release(); throw; }
     }
 
-    internal sealed record Claim(int Number, FileStream Guard, SlotRecord? Previous);
+    internal sealed class Claim(int number, FileStream guard, SlotRecord? previous) : IDisposable
+    {
+        internal int Number { get; } = number;
+        internal FileStream Guard { get; } = guard;
+        internal SlotRecord? Previous { get; } = previous;
+        internal int PortStart { get; private set; }
+        private Mutex? reservation;
+
+        // Pool-local ordinals are only preferences. The lifetime of the named handle
+        // coordinates all pools, even across processes. No thread owns the mutex, so an
+        // async continuation can close it and a crash leaves no persistent allocation.
+        internal bool TryReservePorts(CancellationToken ct)
+        {
+            for (int i = 0; i < RangeCount; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                int start = 16384 + (Number + i) % RangeCount * PortsPerLease;
+                Mutex marker;
+                bool created;
+                try
+                {
+                    marker = new Mutex(false, $"Starry.SlotPorts.{start}",
+                        new NamedWaitHandleOptions { CurrentSessionOnly = false, CurrentUserOnly = false }, out created);
+                }
+                catch (UnauthorizedAccessException) { continue; } // Another user owns this range.
+                if (!created) { marker.Dispose(); continue; }
+                reservation = marker;
+                PortStart = start;
+                return true;
+            }
+            return false;
+        }
+
+        public void Dispose()
+        {
+            try { Guard.Dispose(); }
+            finally { reservation?.Dispose(); }
+        }
+    }
+
     private string Metadata(int n) => Path.Combine(root, $"slot-{n}.json");
     private string DirectoryFor(SlotRecord record)
     {
@@ -168,7 +213,7 @@ public sealed class SlotPool : IAsyncDisposable
                         catch (Exception e) when (Unavailable(e)) { rank = 3; distance = int.MaxValue; }
                     }
                     if ((rank, distance).CompareTo(score) >= 0) continue;
-                    best?.Guard.Dispose();
+                    best?.Dispose();
                     best = new(n, guard, old);
                     score = (rank, distance);
                     if (rank == 0 && distance == 0) break;
@@ -177,7 +222,7 @@ public sealed class SlotPool : IAsyncDisposable
             }
             return best;
         }
-        catch { best?.Guard.Dispose(); throw; }
+        catch { best?.Dispose(); throw; }
     }
 
     private static bool Unavailable(Exception e) => e is IOException or UnauthorizedAccessException or InvalidDataException or Win32Exception;
@@ -233,7 +278,7 @@ public sealed class SlotPool : IAsyncDisposable
             seed?.Invoke(workspace.Root);
             workspace.VerifySlot(ct);
             ct.ThrowIfCancellationRequested();
-            fresh = fresh with { Phase = SlotPhase.Leased };
+            fresh = fresh with { Phase = SlotPhase.Leased, OutputsMatchInputs = true };
             Save(n, fresh);
             return new(this, claim, workspace, fresh, policy, true, state);
         }
@@ -255,7 +300,10 @@ public sealed class SlotPool : IAsyncDisposable
         store.EnsureAvailable(target);
         Save(n, record with { Phase = SlotPhase.Switching });
         var changes = ws.Current == target ? [] : store.DiffLogicalDelta(ws.Current, target, FullDelta, ct).Changes;
-        bool cleaned = CleanDerived(ws.Root, policy, changes, ct);
+        // Checkpoint can advance Current while the command also writes outputs. The
+        // delta to the next target (even an empty one) cannot tell when they were built.
+        bool edited = !record.OutputsMatchInputs || ws.Current != record.Current;
+        bool cleaned = CleanDerived(ws.Root, record.Key, policy, changes, edited, ct);
         if (ws.Current != target) ws.SwitchSlot(target, changes, ct);
         // Excluded files may have been edited by the previous tenant. Always refresh
         // them at handoff, even with Trust and an unchanged target. Follow only needs
@@ -266,21 +314,28 @@ public sealed class SlotPool : IAsyncDisposable
             ws.VerifySlot(ct);
         }
         ct.ThrowIfCancellationRequested();
-        var next = record with { Phase = SlotPhase.Leased, Current = target };
+        var next = record with { Phase = SlotPhase.Leased, Current = target, OutputsMatchInputs = true };
         Save(n, next);
         return next;
     }
 
-    private bool CleanDerived(string path, DerivedPolicy policy, IReadOnlyList<TreeChange> changes, CancellationToken ct)
+    private bool CleanDerived(string path, SlotKey key, DerivedPolicy policy, IReadOnlyList<TreeChange> changes,
+        bool edited, CancellationToken ct)
     {
-        if (policy == DerivedPolicy.Trust) return false;
+        // A custom MSBuild target can keep compiling generated sources after their
+        // inputs disappear. Keep ordinary incremental edits hot, even in this profile.
+        bool msbuild = key.Toolchain.Equals("dotnet-msbuild", StringComparison.OrdinalIgnoreCase);
+        if (policy == DerivedPolicy.Trust && !msbuild) return false;
         var affected = new HashSet<string>(Trees.PathComparer);
         bool Definition(string file) => ProjectFiles.Any(p => FileSystemName.MatchesSimpleExpression(p, Path.GetFileName(file), true));
-        bool all = policy == DerivedPolicy.CleanAll;
+        bool all = edited || policy == DerivedPolicy.CleanAll;
         if (!all) foreach (var change in changes)
         {
             ct.ThrowIfCancellationRequested();
             string name = change.RelativePath;
+            // Imports can affect projects outside the directory containing the file.
+            if (msbuild && (name.EndsWith(".props", StringComparison.OrdinalIgnoreCase) ||
+                name.EndsWith(".targets", StringComparison.OrdinalIgnoreCase))) { all = true; break; }
             bool definition = Definition(name);
             if (!definition && (change.Before == null || change.After?.RelativePath == name && change.Before.Kind == change.After.Kind)) continue;
             string? parent = Path.GetDirectoryName(name);
@@ -348,7 +403,11 @@ public sealed class SlotPool : IAsyncDisposable
                 CheckLocks(workspace, default);
                 workspace.Checkpoint();
                 workspace.VerifySlot(default);
-                record = record with { Current = workspace.Current, Phase = SlotPhase.Idle };
+                record = record with
+                {
+                    Current = workspace.Current, Phase = SlotPhase.Idle,
+                    OutputsMatchInputs = workspace.Current == record.Current
+                };
                 var proof = workspace.ReleaseSlot();
                 proofs[claim.Number] = proof;
                 if (shutdown.IsCancellationRequested) ForgetProof(claim.Number);
@@ -365,8 +424,8 @@ public sealed class SlotPool : IAsyncDisposable
             try { workspace.Dispose(); }
             finally
             {
-                claim.Guard.Dispose();
-                admission.Release();
+                try { claim.Dispose(); }
+                finally { admission.Release(); }
             }
         }
     }

@@ -48,6 +48,9 @@ internal static class SlotChecks
         var a = store.Initialize("main", source);
         var b = Change(store, edit => edit.Delete("a/first.cs"));
         var c = Change(store, edit => edit.Write("a/App.csproj", "changed"u8));
+        await CrossProjectPorts(Path.Combine(root, "ports"), store, a, b);
+        await InputChanges(Path.Combine(root, "inputs"));
+        await ReopenUnguarded(Path.Combine(root, "old-pool"), store, a);
         await Policies(root, store, a, b, c);
         await Contention(root, store, a, b, c);
         await Ledger(root, store, a, b, c);
@@ -131,6 +134,128 @@ internal static class SlotChecks
             !Directory.Exists(Path.Combine(path, "nested")) && Enumerable.Range(0, 10).All(i => File.ReadAllText(Path.Combine(path, $"f{i}")) == "base") &&
             back.Capture() == a && store.Head("main") == b && injections == 6,
             "A to B to A reuses the same directory without leaked sources, foreign FileIds or ref movement");
+    }
+
+    private static SlotPool NewProject(string root, out GenerationId head)
+    {
+        var source = Path.Combine(root, "src");
+        Write(source, "input", "test");
+        var store = SnapshotStore.Open(Path.Combine(root, "store"), Options);
+        head = store.Initialize("main", source);
+        return new SlotPool(store, Path.Combine(root, "pool"), 1);
+    }
+
+    internal static async Task PortChild(string root)
+    {
+        await using var pool = NewProject(root, out var head);
+        await using var lease = await pool.BorrowAsync(head, Key);
+        Console.WriteLine(lease.PortStart);
+        Console.Out.Flush();
+        Console.ReadLine();
+    }
+
+    private static async Task CrossProjectPorts(string root, SnapshotStore store, GenerationId a, GenerationId b)
+    {
+        await using var first = new SlotPool(store, root, 1);
+        await using var second = NewProject(root + "-other", out var head);
+        await using var left = await first.BorrowAsync(a, Key);
+        await using var right = await second.BorrowAsync(head, Key);
+        int original = left.PortStart;
+        left.Follow(b);
+        Check(left.PortStart == original && left.PortEnd - original == 63 && right.PortEnd - right.PortStart == 63 &&
+            (left.PortEnd < right.PortStart || right.PortEnd < original), "independent projects lease disjoint ranges stable across Follow");
+        using var child = Process.Start(new ProcessStartInfo("dotnet")
+        {
+            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardInput = true,
+            ArgumentList = { typeof(SlotChecks).Assembly.Location, "--slot-ports", root + "-child" }
+        }) ?? throw new IOException("No port child.");
+        try
+        {
+            var line = await child.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(30));
+            Check(int.TryParse(line, out int port) && port is >= 16384 and <= 49088 &&
+                Math.Abs(port - left.PortStart) >= 64 && Math.Abs(port - right.PortStart) >= 64,
+                "a separate process and project cannot reuse either live port range");
+        }
+        finally
+        {
+            child.StandardInput.Close();
+            if (!child.WaitForExit(5000)) child.Kill(entireProcessTree: true);
+            await child.WaitForExitAsync();
+        }
+        Check(child.ExitCode == 0, "child releases its port lease on exit");
+    }
+
+    private static async Task InputChanges(string root)
+    {
+        var source = Path.Combine(root, "src");
+        Write(source, "App.csproj", "v1");
+        Write(source, "src/Type.cs", "v1");
+        Write(source, "other/Other.csproj", "v1");
+        var store = SnapshotStore.Open(Path.Combine(root, "store"), Options);
+        var start = store.Initialize("main", source);
+        var edit = Change(store, set => set.Write("src/Type.cs", "v2"u8));
+        var renamed = Change(store, set => set.Move("src/Type.cs", "src/Moved.cs"));
+        var project = Change(store, set => set.Write("App.csproj", "v2"u8));
+        var removed = Change(store, set => set.Delete("src/Moved.cs"));
+        var imports = Change(store, set => set.Write("Directory.Build.targets", "v1"u8));
+        var msbuild = new SlotKey("dotnet-msbuild", "deps");
+        await using var pool = new SlotPool(store, Path.Combine(root, "pool"), 1);
+        await using (var slot = await pool.BorrowAsync(start, msbuild, DerivedPolicy.Trust))
+        {
+            Write(slot.Root, "obj/generated.cs", "old");
+            Write(slot.Root, "other/obj/cache", "keep");
+            slot.Follow(edit);
+            Check(File.Exists(Path.Combine(slot.Root, "obj/generated.cs")), "a normal content edit keeps the hot MSBuild cache");
+            slot.Follow(renamed);
+            Check(!File.Exists(Path.Combine(slot.Root, "obj/generated.cs")), "MSBuild Trust discards renamed inputs' outputs during Follow");
+            Write(slot.Root, "bin/generated.dll", "old");
+            slot.Follow(project);
+            Check(!File.Exists(Path.Combine(slot.Root, "bin/generated.dll")), "MSBuild Trust cleans changed project definitions before build");
+            Write(slot.Root, "obj/generated.cs", "old");
+        }
+        await using (var next = await pool.BorrowAsync(removed, msbuild, DerivedPolicy.Trust))
+            Check(!next.IsClean && !File.Exists(Path.Combine(next.Root, "obj/generated.cs")) && File.Exists(Path.Combine(next.Root, "other/obj/cache")),
+                "MSBuild Trust removes deleted inputs' generated outputs and keeps independent project caches");
+        await using (var shared = await pool.BorrowAsync(imports, msbuild, DerivedPolicy.Trust))
+            Check(!File.Exists(Path.Combine(shared.Root, "other/obj/cache")), "shared MSBuild imports invalidate nested project outputs");
+        GenerationId captured;
+        await using (var writer = await pool.BorrowAsync(start, Key))
+        {
+            Write(writer.Root, "obj/generated.txt", "stale");
+            Write(writer.Root, "src/Type.cs", "edited by command");
+            captured = writer.Capture();
+        }
+        await using var verifier = await pool.BorrowAsync(captured, Key);
+        Check(!verifier.IsClean && !File.Exists(Path.Combine(verifier.Root, "obj/generated.txt")),
+            "capturing a source edit alongside generated output cannot bless that output on same-generation reuse");
+    }
+
+    private static async Task ReopenUnguarded(string root, SnapshotStore store, GenerationId target)
+    {
+        var state = store.GetStateId(target);
+        await using (var before = new SlotPool(store, root, 1))
+        {
+            await using (var clean = await before.BorrowAsync(target, Key)) clean.Record("cold", "local", 0, "ok");
+            await using var hot = await before.BorrowAsync(target, Key);
+            Write(hot.Root, "obj/previous", "stale");
+            hot.Record("warm", "local", 0, "ok");
+        }
+        // Simulate a v4 cache and journal produced before output provenance was recorded.
+        static string Without(string text, string field)
+        {
+            var json = System.Text.Json.Nodes.JsonNode.Parse(text)!.AsObject();
+            if (!json.Remove(field)) throw new InvalidDataException("Missing field " + field);
+            return json.ToJsonString();
+        }
+        var metadata = Path.Combine(root, "slot-0.json");
+        File.WriteAllText(metadata, Without(File.ReadAllText(metadata), "OutputsMatchInputs"));
+        var log = Path.Combine(root, "evidence.ndjson");
+        File.WriteAllLines(log, File.ReadAllLines(log).Select(row => Without(row, "Guarded")));
+        await using var after = new SlotPool(store, root, 1);
+        Check(after.FindEvidence(state, "warm", "local") == null && after.FindEvidence(state, "cold", "local", true) != null,
+            "replay keeps clean results but cannot resurrect an unguarded warm pass");
+        await using var next = await after.BorrowAsync(target, Key);
+        Check(!File.Exists(Path.Combine(next.Root, "obj/previous")), "idle projections with unknown output provenance start with empty derived caches");
     }
 
     private static async Task Policies(string root, SnapshotStore store, GenerationId a, GenerationId b, GenerationId c)
@@ -436,9 +561,8 @@ internal static class SlotChecks
             fresh.Destroy();
         }
 
-        // Model a real incremental generator with a missing deletion edge. It preserves
-        // its last generated source when the input disappears. Only a clean build sees
-        // the missing type. Both facts below come from real dotnet invocations.
+        // This generator never removes its previous source. Without the handoff
+        // guard, a warm build compiles the deleted type and hides the missing input.
         var generator = project.Replace("</Project>", """
               <ItemGroup Condition="!Exists('Required.cs') And Exists('obj/previous.cs')">
                 <Compile Include="obj/previous.cs" />
@@ -453,7 +577,14 @@ internal static class SlotChecks
             change.Write("Probe.csproj", Encoding.UTF8.GetBytes(generator));
             change.Write("Required.cs", "static class Required { public const string Value = \"required\"; }"u8);
         });
-        var withoutInput = Change(store, change => change.Delete("Required.cs"));
+        var exclude = Change(store, change => change.Write("Probe.csproj", Encoding.UTF8.GetBytes(generator
+            .Replace("!Exists('Required.cs') And ", "")
+            .Replace("</Project>", "<ItemGroup><Compile Remove=\"Required.cs\" /></ItemGroup></Project>"))));
+        var withoutInput = Change(store, change =>
+        {
+            change.Write("Probe.csproj", Encoding.UTF8.GetBytes(generator));
+            change.Delete("Required.cs");
+        });
         const string command = "dotnet build Probe.csproj";
         const string environment = "net11.0/local";
         await using (var warmup = await pool.BorrowAsync(withInput, key, DerivedPolicy.Trust))
@@ -463,10 +594,29 @@ internal static class SlotChecks
                 "the incremental generator produced a real cached source");
             warmup.Record(command, environment, 0, Digest(output));
         }
+        await using (var changed = await pool.BorrowAsync(exclude, key, DerivedPolicy.Trust))
+        {
+            using var fresh = store.Fork(exclude, Path.Combine(root, "fresh-generator"));
+            var results = await Task.WhenAll(Build(changed.Root), Build(fresh.Root));
+            Check(!changed.IsClean && results is ["CS0103", "CS0103"],
+                "first warm check after project exclusion fails exactly like a new directory");
+            fresh.Destroy();
+        }
+        await using (var restored = await pool.BorrowAsync(withInput, key, DerivedPolicy.Trust))
+            Check(await Build(restored.Root) == "required/original/Renamed.cs", "regenerated cached source before deletion");
         await using (var hot = await pool.BorrowAsync(withoutInput, key, DerivedPolicy.Trust))
         {
+            using var fresh = store.Fork(withoutInput, Path.Combine(root, "fresh-delete-generator"));
+            var results = await Task.WhenAll(Build(hot.Root), Build(fresh.Root));
+            Check(!hot.IsClean && results is ["CS0103", "CS0103"],
+                "first warm check after deletion fails exactly like a new directory");
+            fresh.Destroy();
+
+            // Keep the contradiction test independent of the fixed transition. Simulate
+            // a faulty tool writing an invalid output *after* the guard has run.
+            Write(hot.Root, "obj/previous.cs", "static class Required { public const string Value = \"required\"; }");
             string output = await Build(hot.Root);
-            Check(!hot.IsClean && output == "required/original/Renamed.cs", "stale generated source masks a deleted MSBuild input on the hot slot");
+            Check(output == "required/original/Renamed.cs", "injected generator fault produces an actual divergent warm build");
             hot.Record(command, environment, 0, Digest(output));
         }
         await using (var clean = await pool.BorrowAsync(withoutInput, key, DerivedPolicy.Trust, requireClean: true))

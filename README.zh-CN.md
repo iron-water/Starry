@@ -2,7 +2,9 @@
 
 **面向 `.NET 11` 的真实版本化项目工作区 —— 跨平台写时复制目录克隆与 Store v4 快照，不依赖虚拟盘、FUSE/NFS/ProjFS 层或常驻服务。**
 
-Starry 0.3.0 是 FuFuReFS 0.2.0 更名后的延续版本。它为 AI 编程助手、并行测试任务和构建流水线提供磁盘上相互隔离的普通文件夹，再通过 **Starry.Store** 提供本地分支、快照、合并与安全回收。克隆在支持写时复制的文件系统上使用原生路径，否则安全回退为物理复制；ReFS 只是 Windows 上的一个后端，不再代表整个产品。
+Starry 0.4.0 引入 Store v4。AI 编程助手和构建任务可以在同一个库中独立编辑各自的项目状态，运行编译器和测试时再从槽位池借用真实目录。核心库优先使用原生写时复制，不支持时回退为普通复制。
+
+**从 Store v3 升级时请保留旧库。** 先用旧版导出需要的文件，再在空目录中初始化新库。Store v4 会拒绝打开旧格式，不提供原地转换。
 
 [English](README.md) · **简体中文** · [中文 Wiki](https://github.com/iron-water/Starry/wiki) · [English Wiki](https://github.com/iron-water/Starry/wiki/English) · [开源许可](LICENSE)
 
@@ -38,7 +40,13 @@ Starry 0.3.0 是 FuFuReFS 0.2.0 更名后的延续版本。它为 AI 编程助�
 
 ## 快速上手
 
-需要 [.NET 11 SDK](https://dotnet.microsoft.com/) 与 `net11.0+`：
+安装 [.NET 11 SDK](https://dotnet.microsoft.com/)，目标框架选择 `net11.0` 或更新版本。将 [v0.4.0](https://github.com/iron-water/Starry/releases/tag/v0.4.0) 的两个 `.nupkg` 文件下载到 `feed` 目录，用这个目录作为两个包的本地 NuGet 源。nuget.org 的同名 `Starry` 属于其他项目。
+
+```sh
+dotnet package add Starry.Store --version 0.4.0 --source ./feed --project MyApp/MyApp.csproj
+```
+
+也可以克隆仓库，直接引用源码项目。
 
 ```sh
 git clone https://github.com/iron-water/Starry.git
@@ -130,6 +138,12 @@ var created = store.TryUpdateRef(new RefName("scope/test"), null, first);
 ```
 
 ---
+
+## 执行槽位
+
+将编译产物标记为 `EntryPolicy.Derived`。工具链键为 `dotnet-msbuild` 时，即使选择 `DerivedPolicy.Trust`，删除或改名输入、修改工程定义也会清理受影响工程的产物。共享 `.props` 或 `.targets` 变化时清理整个槽位的派生产物。普通源码内容编辑仍然保留增量缓存。如果命令自身修改了跟踪的输入，默认策略和 MSBuild 策略会在下次交接时清除来源不明的产物。
+
+每个活跃租约获得从 `PortStart` 到 `PortEnd` 的 64 个端口。同一操作系统命名对象空间内的各个槽位池跨项目、跨进程协调分配。外部程序仍可占用这些端口，调用方需处理绑定失败。需要在全新目录中验证时，请以 `requireClean: true` 调用 `BorrowAsync`。
 
 ## 显式冷批读
 
@@ -282,4 +296,4 @@ dotnet run --project tests/Starry.Store.Tests --no-build -c Release -- --refs R:
 
 ## 开源许可
 
-基于 [APACHE2.0NC-1.0](LICENSE) 开源（`SPDX-License-Identifier: LicenseRef-APACHE2.0NC-1.0`，Apache 2.0 条款并排除 Anthropic 使用）。
+采用 [MIT 许可证](LICENSE)。

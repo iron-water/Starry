@@ -7,7 +7,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsAotCompatible>true</IsAotCompatible>
     <Authors>iron-water</Authors>
-    <Description>High-performance ReFS copy-on-write file, directory, incremental sync, and POSIX delete library for .NET with explicit physical-copy fallback.</Description>
+    <Description>Cross-platform copy-on-write cloning, directory sync and content storage for .NET 11 with a physical-copy fallback.</Description>
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <RepositoryUrl>https://github.com/iron-water/Starry</RepositoryUrl>

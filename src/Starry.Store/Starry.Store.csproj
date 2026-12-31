@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
     <IsAotCompatible>true</IsAotCompatible>
     <Authors>iron-water</Authors>
-    <Description>Local versioned workspace snapshots, incremental checkpoints and branch publication on top of Starry.</Description>
+    <Description>Store v4 project states, atomic references, logical edits, delta composition and reusable execution slots for .NET 11.</Description>
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <RepositoryUrl>https://github.com/iron-water/Starry</RepositoryUrl>

@@ -15,8 +15,10 @@ public sealed class SlotLease : IAsyncDisposable
     public GenerationId Current => workspace.Current;
     public Checkpoint? LastCheckpoint { get; private set; }
     public string SlotId => record.Id;
-    public int PortStart => 16384 + 64 * claim.Number;
-    public int PortEnd => PortStart + 63;
+    /// <summary>First of 64 ports assigned to this lease across cooperating pools.
+    /// The range is advisory. Individual ports remain available for tools to bind.</summary>
+    public int PortStart => claim.PortStart;
+    public int PortEnd => PortStart + SlotPool.PortsPerLease - 1;
     public bool IsClean { get; private set; }
 
     internal SlotLease(SlotPool pool, SlotPool.Claim claim, Workspace workspace, SlotRecord record,
@@ -72,7 +74,7 @@ public sealed class SlotLease : IAsyncDisposable
             var after = workspace.Store.GetStateId(Capture());
             var result = new Evidence(before, after, command, environment, exitCode, outputDigest,
                 SlotId, IsClean && !recorded, DateTimeOffset.UtcNow);
-            pool.Record(new(result, record.Key.Toolchain, policy));
+            pool.Record(new(result, record.Key.Toolchain, policy, Guarded: true));
             before = after;
             recorded = true;
             return result;

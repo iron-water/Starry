@@ -5,7 +5,8 @@ namespace Starry.Store;
 public sealed record Evidence(StateId Before, StateId After, string Command, string Environment, int ExitCode,
     string OutputDigest, string SlotId, bool CleanSlot, DateTimeOffset At);
 
-internal sealed record EvidenceRecord(Evidence Fact, string Toolchain, DerivedPolicy Policy);
+// Replaying a log written before the input guards must not revive a stale hot pass.
+internal sealed record EvidenceRecord(Evidence Fact, string Toolchain, DerivedPolicy Policy, bool Guarded = false);
 
 // Only a live lease can append. Replaying a complete record also replays all its
 // invalidations, policy changes and rechecks, so a crash cannot publish half a decision.
@@ -27,7 +28,7 @@ internal sealed class SlotEvidence(string root)
 
     internal Evidence? Find(StateId state, string command, string environment, bool clean) => Query(() =>
         flaky.Contains(state) || External(environment) ? null : byKey.GetValueOrDefault(new(state, command, environment))?
-            .LastOrDefault(r => r.Fact.ExitCode == 0 && (r.Fact.CleanSlot || !clean && !invalid.Contains(r.Fact.SlotId)))?.Fact);
+            .LastOrDefault(r => r.Fact.ExitCode == 0 && (r.Fact.CleanSlot || !clean && r.Guarded && !invalid.Contains(r.Fact.SlotId)))?.Fact);
     internal bool Flaky(StateId state) => Query(() => flaky.Contains(state));
     internal bool Invalid(string slot) => Query(() => invalid.Contains(slot));
     internal Evidence[] Pending() => Query(() => pending.Values.ToArray());

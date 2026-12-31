@@ -38,5 +38,7 @@ jobs:
       - run: dotnet build Starry.sln -c Release -warnaserror
       - run: dotnet run --project tests/Starry.Tests --no-build -c Release
       - run: dotnet run --project tests/Starry.Store.Tests --no-build -c Release
+      - name: Compare hot slots against fresh builds
+        run: dotnet run --project tests/Starry.Store.Tests --no-build -c Release -- --slot-suite
       - run: dotnet pack src/Starry --no-build -c Release -o artifacts
       - run: dotnet pack src/Starry.Store --no-build -c Release -o artifacts
