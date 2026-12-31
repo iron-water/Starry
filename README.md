@@ -40,11 +40,15 @@ All four production projects target `net11.0` and set `<IsAotCompatible>true</Is
 
 ## Quick Start
 
-Use the [.NET 11 SDK](https://dotnet.microsoft.com/) and target `net11.0` or later. Download both `.nupkg` files from [v0.4.0](https://github.com/iron-water/Starry/releases/tag/v0.4.0) to a directory named `feed`. Use this directory as a local NuGet source for both packages. The `Starry` package on nuget.org belongs to another project.
+Use the [.NET 11 SDK](https://dotnet.microsoft.com/) and target `net11.0` or later. Install **`StarryLive.Store`** for snapshots and workspaces. It also installs the core **`StarryLive`** package. For cloning and sync alone, install only `StarryLive`.
 
 ```sh
-dotnet package add Starry.Store --version 0.4.0 --source ./feed --project MyApp/MyApp.csproj
+dotnet package add StarryLive.Store --version 0.4.0 --project MyApp/MyApp.csproj
 ```
+
+The assembly names and C# namespaces remain `Starry` and `Starry.Store`. If you used the original v0.4.0 packages from GitHub, replace their package references with the new IDs. The `Starry` package on nuget.org belongs to another project.
+
+For an offline install, download `StarryLive.0.4.0.nupkg` and `StarryLive.Store.0.4.0.nupkg` from the [v0.4.0 release](https://github.com/iron-water/Starry/releases/tag/v0.4.0) to `./feed` and append `--source ./feed` to the command above.
 
 To reference the projects directly, clone the repository.
 

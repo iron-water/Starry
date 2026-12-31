@@ -40,11 +40,15 @@ Starry 0.4.0 引入 Store v4。AI 编程助手和构建任务可以在同一个�
 
 ## 快速上手
 
-安装 [.NET 11 SDK](https://dotnet.microsoft.com/)，目标框架选择 `net11.0` 或更新版本。将 [v0.4.0](https://github.com/iron-water/Starry/releases/tag/v0.4.0) 的两个 `.nupkg` 文件下载到 `feed` 目录，用这个目录作为两个包的本地 NuGet 源。nuget.org 的同名 `Starry` 属于其他项目。
+安装 [.NET 11 SDK](https://dotnet.microsoft.com/)，目标框架选择 `net11.0` 或更新版本。使用快照和工作区时，安装 **`StarryLive.Store`** 即可，NuGet 会自动引入核心库 **`StarryLive`**。如果只需要克隆和同步，可单独安装 `StarryLive`。
 
 ```sh
-dotnet package add Starry.Store --version 0.4.0 --source ./feed --project MyApp/MyApp.csproj
+dotnet package add StarryLive.Store --version 0.4.0 --project MyApp/MyApp.csproj
 ```
+
+程序集和 C# 命名空间仍为 `Starry` 和 `Starry.Store`。如果已使用 GitHub 上最初发布的 v0.4.0 包，将旧包引用替换为对应的新包名即可。nuget.org 的同名 `Starry` 属于其他项目。
+
+离线安装时，从 [v0.4.0 发布页](https://github.com/iron-water/Starry/releases/tag/v0.4.0) 将 `StarryLive.0.4.0.nupkg` 和 `StarryLive.Store.0.4.0.nupkg` 下载到 `./feed`，在上面的命令末尾加上 `--source ./feed`。
 
 也可以克隆仓库，直接引用源码项目。
 

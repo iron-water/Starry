@@ -5,11 +5,15 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsAotCompatible>true</IsAotCompatible>
+    <PackageId>StarryLive.Store</PackageId>
+    <PackageProjectUrl>https://github.com/iron-water/Starry</PackageProjectUrl>
+    <PackageTags>Starry;workspace;snapshots;versioning;copy-on-write</PackageTags>
     <Authors>iron-water</Authors>
     <Description>Store v4 project states, atomic references, logical edits, delta composition and reusable execution slots for .NET 11.</Description>
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <RepositoryUrl>https://github.com/iron-water/Starry</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Starry.Daemon" />

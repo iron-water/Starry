@@ -42,3 +42,6 @@ jobs:
         run: dotnet run --project tests/Starry.Store.Tests --no-build -c Release -- --slot-suite
       - run: dotnet pack src/Starry --no-build -c Release -o artifacts
       - run: dotnet pack src/Starry.Store --no-build -c Release -o artifacts
+      - name: Install StarryLive.Store from the local packages
+        shell: pwsh
+        run: ./eng/ci/test-packages.ps1 -Feed artifacts
