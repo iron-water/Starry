@@ -10,10 +10,10 @@ public sealed partial class SnapshotStore
     // authenticated root at the end of the file, so the writer can stream leaves once.
     private static class PagedIndexBinary
     {
-        internal static ReadOnlySpan<byte> RootMagic => "FFPG\x03"u8;
-        internal static ReadOnlySpan<byte> LeafMagic => "FFPL\x03"u8;
-        internal static ReadOnlySpan<byte> DirsMagic => "FFPD\x03"u8;
-        internal static ReadOnlySpan<byte> ForkIdsMagic => "FFPI\x03"u8;
+        internal static ReadOnlySpan<byte> RootMagic => "FFPG\x04"u8;
+        internal static ReadOnlySpan<byte> LeafMagic => "FFPL\x04"u8;
+        internal static ReadOnlySpan<byte> DirsMagic => "FFPD\x04"u8;
+        internal static ReadOnlySpan<byte> ForkIdsMagic => "FFPI\x04"u8;
 
         internal static byte[] EncodeRoot(PageRoot root)
         {

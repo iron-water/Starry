@@ -35,13 +35,12 @@ internal static class DeltaCompareChecks
         string work = Directory.CreateDirectory(P("work")).FullName;
         CopyTree(source, work);
 
-        var store = SnapshotStore.Open(P("store"), new() { CompactEvery = 4 });
+        var store = SnapshotStore.Open(P("store"), new() { CompactEvery = 3 });
         var r0 = store.Initialize("main", source);
         var revisions = new List<GenerationId> { r0 };
         using (var attached = store.Attach("main", work))
         {
-            // The attach baseline binds live identities, so it changes only the volume file identity of every
-            // entry and leaves all recorded values untouched.
+            // Rebinding physical identities leaves content and generation unchanged.
             var baseline = attached.Checkpoint().Id;
             Check(store.Publish(attached, "main", r0).Published, "publish the attach baseline");
             revisions.Add(baseline);
@@ -82,7 +81,7 @@ internal static class DeltaCompareChecks
         }
         var baselineId = revisions[1];
         var (b1, b2, b3, b4, b5) = (revisions[2], revisions[3], revisions[4], revisions[5], revisions[6]);
-        Check(revisions.Select(id => store.GetRevision(id).Depth).SequenceEqual([0, 1, 2, 3, 0, 1, 2]) &&
+        Check(baselineId == r0 && revisions.Select(id => store.GetRevision(id).Depth).SequenceEqual([0, 0, 1, 2, 0, 1, 2]) &&
             store.GetRevision(b3).StorageParent is null && store.GetRevision(b1).StorageParent == baselineId,
             "compaction shapes two overlapping storage chains");
 
@@ -103,7 +102,7 @@ internal static class DeltaCompareChecks
         // ------------------------------------------------------------ the fold uses the change paths only
         var overlap = store.DiffLogicalDelta(r0, b2);
         Check(overlap is { Mode: GenerationDeltaMode.Delta, Fallback: GenerationDeltaFallback.None, FallbackReason: null } &&
-            overlap.CommonAncestor == r0 && overlap.FromGenerations == 0 && overlap.ToGenerations == 3 && overlap.FoldedPaths > 0,
+            overlap.CommonAncestor == r0 && overlap.FromGenerations == 0 && overlap.ToGenerations == 2 && overlap.FoldedPaths > 0,
             "an overlapping chain folds both ends down to their shared root");
         var split = store.DiffLogicalDelta(baselineId, b2);
         Check(split is { Mode: GenerationDeltaMode.Delta } && split.CommonAncestor == baselineId &&

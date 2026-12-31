@@ -10,7 +10,7 @@ public sealed partial class SnapshotStore
     private readonly TaskScheduler? copyScheduler;
     internal void ReleaseIndex(Revision revision, DirectoryIndex index)
     {
-        if (index.PendingIds != null) return;
+        if (index.PendingIds != null || index.PendingMetadata != null) return;
         lock (spareGate) spare = (revision, index, null);
     }
     internal (Revision Revision, DirectoryIndex Index) AcquireIndex(GenerationId id, bool forFork = false, CancellationToken ct = default)
@@ -63,7 +63,7 @@ public sealed partial class SnapshotStore
         try
         {
             tracking = ForkBaseline.Begin(path, basis, target, Options);
-            Apply(path, new(), target, ct, tracking: tracking);
+            Apply(path, new(), target, ct, tracking: tracking, initializing: true);
             return target;
         }
         catch { DeletePlainTree(path); throw; }
@@ -109,7 +109,7 @@ public sealed partial class SnapshotStore
                         Native.NewDirectory(root);
                         created = true;
                         tracking = ForkBaseline.Begin(root, basis, target, Options);
-                        Apply(root, new(), target, ct, tracking: tracking, readAhead: Options.ForkReadAheadBytes);
+                        Apply(root, new(), target, ct, tracking: tracking, readAhead: Options.ForkReadAheadBytes, initializing: true);
                         if (verifyFallback) VerifyBtrfsFork(root, target, ct);
                     }
                 }
@@ -197,13 +197,15 @@ public sealed partial class SnapshotStore
 
     internal int Apply(string root, DirectoryIndex before, DirectoryIndex after, CancellationToken ct,
         IReadOnlyDictionary<string, string>? reservations = null, bool privateCopy = false, ForkBaseline? tracking = null,
-        long readAhead = 0)
+        long readAhead = 0, bool initializing = false)
     {
         using var meter = Measure(StorePhase.Apply);
         // Never recursively delete a directory during restore. An ignored or newly created child blocks removal.
-        var remove = before.Items.Values.Where(i => !i.Same(after.Items.GetValueOrDefault(i.Path)) && PolicyOf(i.Path) != EntryPolicy.Exclude).ToArray();
+        bool Changed(Item item, DirectoryIndex other) => !item.SameContent(other.Items.GetValueOrDefault(item.Path)) &&
+            PolicyOf(item.Path) is EntryPolicy.Track or EntryPolicy.SnapshotOnly;
+        var remove = before.Items.Values.Where(i => Changed(i, after)).ToArray();
         var add = before.Items.Count == 0 && Options.Policy == null ? after.Items.Values.ToArray() :
-            after.Items.Values.Where(i => !i.Same(before.Items.GetValueOrDefault(i.Path)) && PolicyOf(i.Path) != EntryPolicy.Exclude).ToArray();
+            after.Items.Values.Where(i => Changed(i, before)).ToArray();
         var copies = add.Where(i => i.Owner.HasValue).ToArray();
         var options = FileOptions;
         uint cluster = copies.Length == 0 ? 0 : Trees.ClusterForTree(Root, root, options.Mode);
@@ -248,6 +250,21 @@ public sealed partial class SnapshotStore
         try
         {
             using var copyPhase = Measure(StorePhase.CopyFiles);
+            // A fresh clone has no build history. Switching an existing tree must advance
+            // changed inputs even when the target is older or the local clock went backwards.
+            if (!initializing)
+            {
+                long now = DateTime.UtcNow.Ticks;
+                for (int n = 0; n < copies.Length; n++)
+                {
+                    var item = copies[n];
+                    long prior = before.Items.GetValueOrDefault(item.Path)?.Entry.LastWriteUtcTicks ?? 0;
+                    long ticks = Math.Max(now, Math.Min(prior + 1, DateTime.MaxValue.Ticks));
+                    copies[n] = item with { Entry = item.Entry with { LastWriteUtcTicks = ticks } };
+                    // Private repair verifies these exact write times before reusing an entry.
+                    if (privateCopy) after.Set(item.Path, copies[n]);
+                }
+            }
             var reads = streaming ? PlanSmallReads(copies, cluster, meter, ct) : null;
             // Construct the extended prefix once per root. Each native open still walks the full path
             // and rejects redirections, even if another thread replaced a parent between files.
@@ -305,7 +322,11 @@ public sealed partial class SnapshotStore
                         worker.Copier.ReadAhead(file, i.Entry.Length, ct);
                         if (worker.Meter != null) worker.Meter.ReadAheadBytes += i.Entry.Length;
                     }
-                    if (!OperatingSystem.IsWindows() && i.Entry.Mode is { } mode) File.SetUnixFileMode(file, mode);
+                    if (!OperatingSystem.IsWindows())
+                    {
+                        File.SetLastWriteTimeUtc(file, new DateTime(i.Entry.LastWriteUtcTicks, DateTimeKind.Utc));
+                        if (i.Entry.Mode is { } mode) File.SetUnixFileMode(file, mode);
+                    }
                     return worker;
                 }, worker =>
                 {
@@ -428,7 +449,7 @@ public sealed partial class Workspace : IDisposable, IAsyncDisposable
         ct.ThrowIfCancellationRequested();
         if (OperatingSystem.IsLinux() && binding.Identity != null) CheckIdentity();
         var from = revision!.Fork?.Cursor ?? revision.Cursor;
-        Advance(result.Report.Id);
+        if (result.Report.Id != Current) Advance(result.Report.Id);
         if (result.SimpleWindow && recycleProof != null && ReferenceEquals(result.Index, recycleProof.Index))
             recycleProof.NoteWindow(from, result.Revision.Fork?.Cursor ?? result.Revision.Cursor);
         index = result.Index;

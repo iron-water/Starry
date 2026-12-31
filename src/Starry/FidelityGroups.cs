@@ -97,7 +97,7 @@ internal static class FidelityGroups
                 {
                     var decision = policy(child);
                     if (!Enum.IsDefined(decision)) throw new ArgumentException("CloneOptions.Policy returned an undefined EntryPolicy value.", nameof(options));
-                    if (decision == EntryPolicy.Exclude) continue;
+                    if (decision is EntryPolicy.Derived or EntryPolicy.Exclude) continue;
                 }
                 // Links are cloned as links and are never a hard-link member, even when they name a file.
                 if (entry.Link) continue;

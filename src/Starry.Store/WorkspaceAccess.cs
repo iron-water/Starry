@@ -53,7 +53,7 @@ public sealed partial class Workspace
     {
         string relative = SnapshotStore.ChangePath(raw);
         var policy = Store.PolicyOf(relative);
-        if (policy == EntryPolicy.Exclude || writing && policy != EntryPolicy.Track)
+        if (policy is EntryPolicy.Derived or EntryPolicy.Exclude || writing && policy != EntryPolicy.Track)
             throw new IOException("Path not allowed by the workspace policy: " + raw);
         string path = Path.Combine(Root, relative);
         Trees.NoLinks(Path.GetDirectoryName(path)!);

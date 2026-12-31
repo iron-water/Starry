@@ -228,7 +228,7 @@ public static partial class Trees
                 bool directory = e.IsDirectory && !e.IsLink;
                 if (selection != null && !selection.Allows(child, directory)) return;
                 var decision = PolicyFor(child);
-                if (decision == EntryPolicy.Exclude) return;
+                if (decision is EntryPolicy.Derived or EntryPolicy.Exclude) return;
                 // SnapshotOnly is materialized exactly like Track; only the manifest mark and the ordinary diff change.
                 bool snapshotOnly = dir.SnapshotOnly || decision == EntryPolicy.SnapshotOnly;
                 if (snapshotOnly) local.SnapshotOnly++;
@@ -651,7 +651,8 @@ public static partial class Trees
             throw new IOException("Source length changed during checkpoint: " + captured.RelativePath);
 
         // Staging restores the timestamp together with the read-only flag after verifying the copy.
-        bool restoreTime = captured == null && options.PreserveTimestamps;
+        // Store projections supply a destination time and flags explicitly, independent of the clone source.
+        bool restoreTime = captured == null && (restore.HasValue || options.PreserveTimestamps);
         if (size == 0 || copied)
         {
             if (restoreTime)

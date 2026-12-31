@@ -303,8 +303,8 @@ internal static class MergePlanner
                 return left.InternalAbsolute == right.InternalAbsolute && string.Equals(left.LinkTarget, right.LinkTarget, PathComparison);
             default:
                 if (left.Sha256 is { } leftHash && right.Sha256 is { } rightHash)
-                    return left.Length == right.Length && left.Mode == right.Mode && string.Equals(leftHash, rightHash, StringComparison.OrdinalIgnoreCase);
-                return left.Length == right.Length && left.LastWriteUtcTicks == right.LastWriteUtcTicks && left.Mode == right.Mode;
+                    return left.Length == right.Length && left.ExecuteBits == right.ExecuteBits && string.Equals(leftHash, rightHash, StringComparison.OrdinalIgnoreCase);
+                return left.Length == right.Length && left.LastWriteUtcTicks == right.LastWriteUtcTicks && left.ExecuteBits == right.ExecuteBits;
         }
     }
 

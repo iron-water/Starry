@@ -64,6 +64,7 @@ internal static class HistoryChecks
             Directory.GetFiles(P("store/generations"), "manifest.bin", SearchOption.AllDirectories).Length == 1,
             "current-only GC keeps just the live manifest");
         using (var content = new StreamReader(s.OpenRead(next, "carried"))) Check(content.ReadToEnd() == "shared", "owner data outlives its manifest");
+        File.WriteAllText(P("open/a"), "after cut");
         var follow = open.Checkpoint().Id;
         Check(s.GetRevision(follow).Depth == 1 && s.Manifest(follow).FileCount == 3, "open writer rebases storage after truncation");
         var unrelated = s.Initialize("other", P("source"));
@@ -71,19 +72,19 @@ internal static class HistoryChecks
         catch (InvalidOperationException e) when (e.Message.Contains("truncated")) { Check(true, "truncated ancestry fails closed"); }
         open.Destroy();
         string platform = OperatingSystem.IsWindows() ? "Windows" : "Unix";
-        foreach (string old in new[] { $"1/{platform}", $"2/{platform}", $"2/{platform}/migrating", $"3/{platform}/migrating" })
+        foreach (string old in new[] { $"1/{platform}", $"2/{platform}", $"2/{platform}/migrating", $"3/{platform}", $"3/{platform}/migrating" })
         {
             var legacy = Directory.CreateDirectory(P("old-" + old.Replace('/', '-'))).FullName;
             string oldMarker = Path.Combine(legacy, "format");
             string oldFormat = JsonSerializer.Serialize("Starry.Store/" + old);
             File.WriteAllText(oldMarker, oldFormat);
             try { SnapshotStore.Open(legacy); throw new Exception("Accepted old store " + old); }
-            catch (InvalidDataException e) when (e.Message.Contains("Starry.Store/3/")) { }
+            catch (InvalidDataException e) when (e.Message.Contains("Starry.Store/4/")) { }
             Check(File.ReadAllText(oldMarker) == oldFormat && Directory.GetFileSystemEntries(legacy).Length == 1,
                 "old and migrating stores are rejected without mutation " + old);
             using var busy = File.Open(Path.Combine(legacy, ".open.lock"), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
             try { SnapshotStore.Open(legacy); throw new Exception("Accepted active old store " + old); }
-            catch (InvalidDataException e) when (e.Message.Contains("Starry.Store/3/")) { }
+            catch (InvalidDataException e) when (e.Message.Contains("Starry.Store/4/")) { }
             Check(File.ReadAllText(oldMarker) == oldFormat && busy.Length == 0 && Directory.GetFileSystemEntries(legacy).Length == 2,
                 "refuse old format before attempting its active lock " + old);
         }
@@ -95,7 +96,7 @@ internal static class HistoryChecks
         File.WriteAllText(foreign, oldValue);
         File.WriteAllText(pointer, "unchanged head");
         try { SnapshotStore.Open(oldRoot); throw new Exception("Accepted a 0.2.0 v3 store."); }
-        catch (InvalidDataException e) when (e.Message.Contains("Starry.Store/3/") && e.Message.Contains("FuFuReFS.Store/3/")) { }
+        catch (InvalidDataException e) when (e.Message.Contains("Starry.Store/4/") && e.Message.Contains("FuFuReFS.Store/3/")) { }
         Check(File.ReadAllText(foreign) == oldValue && File.ReadAllText(pointer) == "unchanged head" &&
             Directory.EnumerateFileSystemEntries(oldRoot, "*", SearchOption.AllDirectories).Count() == 3,
             "0.2.0 v3 refused before locking or recovery without modifying the old store");
@@ -104,12 +105,12 @@ internal static class HistoryChecks
         using (var carried = new StreamReader(SnapshotStore.Open(P("new-import")).OpenRead(importedHead, "carried")))
             Check(carried.ReadToEnd() == "shared", "a fresh import reopens after refusal of a foreign store");
         string marker = P("store/format");
-        string format = JsonSerializer.Serialize("Starry.Store/3/" + platform);
+        string format = JsonSerializer.Serialize("Starry.Store/4/" + platform);
         Check(File.ReadAllText(marker) == format && File.ReadAllText(P("store/locks/gc")) == "1",
-            "bootstrap writes canonical v3 JSON");
+            "bootstrap writes canonical v4 JSON");
         File.WriteAllText(marker, " " + format + "\n");
-        Check(SnapshotStore.Open(P("store")).Head("trunk") == next, "noncanonical valid v3 marker reopens");
-        File.WriteAllText(marker, format.Replace("/3/", "/9/"));
+        Check(SnapshotStore.Open(P("store")).Head("trunk") == next, "noncanonical valid v4 marker reopens");
+        File.WriteAllText(marker, format.Replace("/4/", "/9/"));
         try { SnapshotStore.Open(P("store")); throw new Exception("accepted unexpected version"); }
         catch (InvalidDataException) { Check(true, "same-length incompatible store format rejected"); }
         finally { File.WriteAllText(marker, format); }

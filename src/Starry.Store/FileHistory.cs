@@ -182,11 +182,7 @@ public sealed record GenerationListPage
 
 public sealed partial class SnapshotStore
 {
-    private static bool SameEntry(TreeEntry left, TreeEntry right) => (left with { FileId = null }) == (right with { FileId = null });
-
-    // Matches the store's own notion of a changed item: entry fields without the volume-specific file identity,
-    // path policy and the portable attributes.
-    private static bool SameState(Item? left, Item? right) => left is null ? right is null : right is not null && left.Same(right);
+    private static bool SameState(Item? left, Item? right) => left is null ? right is null : right is not null && left.SameContent(right);
 
     // True when the requested generation's version can be served. Same strict rule as EnsureAvailable and
     // OpenRead for the requested generation: a generation carrying a data.reclaimed marker is never served,
@@ -365,7 +361,7 @@ public sealed partial class SnapshotStore
     private static FileChangeKind ChangeBetween(Item? item, Item? older) =>
         item is null ? older is null ? FileChangeKind.Unchanged : FileChangeKind.Deleted :
         older is null ? FileChangeKind.Created :
-        item.Same(older) ? FileChangeKind.Unchanged : FileChangeKind.Modified;
+        item.SameContent(older) ? FileChangeKind.Unchanged : FileChangeKind.Modified;
 
     // Content identity ignores metadata: a touch or an attribute change is not a new content version.
     private static FileChangeKind ContentChange(Item? item, Item? older)
@@ -708,7 +704,7 @@ public sealed partial class SnapshotStore
                 var b = right.Get(name)?.Entry;
                 if (!includeSnapshotOnly && (a?.SnapshotOnly == true || b?.SnapshotOnly == true)) continue;
                 if (a == null && b == null) continue;
-                if (a == null || b == null || a with { FileId = null } != b with { FileId = null })
+                if (a == null || b == null || !a.SameContent(b))
                     rows.Add(new(a?.RelativePath ?? b!.RelativePath, a, b));
             }
             rows.Sort(static (a, b) => string.CompareOrdinal(a.RelativePath, b.RelativePath));

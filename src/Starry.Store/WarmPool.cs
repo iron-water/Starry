@@ -806,7 +806,7 @@ public sealed partial class WarmPool : IDisposable, IAsyncDisposable
                     // Apply checks changed paths against their contents. Origin IDs identify a different directory.
                     void Compare(Item? old, Item? current)
                     {
-                        if (old?.Same(current) == true) return;
+                        if (old?.SameContent(current) == true) return;
                         if (old != null) before.Set(old.Path, old with { Entry = old.Entry with { FileId = null } });
                         if (current != null) after.Set(current.Path, current);
                     }

@@ -11,9 +11,16 @@ public enum EntryKind { File, Directory, FileLink, DirectoryLink, Junction }
 public sealed record TreeEntry(string RelativePath, EntryKind Kind, long Length = 0, long LastWriteUtcTicks = 0,
     Guid? FileId = null, string? Sha256 = null, string? LinkTarget = null, bool InternalAbsolute = false, UnixFileMode? Mode = null)
 {
-    // Keep the original constructor, deconstructor and canonical JSON when the mark is absent.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool SnapshotOnly { get; init; }
+
+    internal UnixFileMode ExecuteBits => Mode.GetValueOrDefault() &
+        (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute);
+
+    // Keep this projection identical to the one hashed by AppendDirectory.
+    internal bool SameContent(TreeEntry? other) => other != null && RelativePath == other.RelativePath &&
+        Kind == other.Kind && Sha256 == other.Sha256 && LinkTarget == other.LinkTarget &&
+        InternalAbsolute == other.InternalAbsolute && ExecuteBits == other.ExecuteBits;
 }
 
 /// <summary>A missing Before means added. A missing After means deleted.</summary>
@@ -70,11 +77,25 @@ public sealed class TreeManifest
         using var h = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var encoded = new ArrayBufferWriter<byte>(512);
         using var writer = new Utf8JsonWriter(encoded);
-        foreach (var item in ordinalSortedChildren)
+        return AppendDirectory(ordinalSortedChildren, childDirHash, h, encoded, writer);
+    }
+
+    // A mapped absolute link and a relative link can have the same stored target string.
+    private static byte[] AppendDirectory(IEnumerable<TreeEntry> children, Func<string, byte[]> childDirHash,
+        IncrementalHash h, ArrayBufferWriter<byte> encoded, Utf8JsonWriter writer)
+    {
+        foreach (var item in children)
         {
             encoded.ResetWrittenCount();
             writer.Reset(encoded);
-            JsonSerializer.Serialize(writer, item.FileId == null ? item : item with { FileId = null }, StarryJsonContext.Default.TreeEntry);
+            writer.WriteStartArray();
+            writer.WriteStringValue(item.RelativePath);
+            writer.WriteNumberValue((int)item.Kind);
+            writer.WriteStringValue(item.Sha256);
+            writer.WriteStringValue(item.LinkTarget);
+            writer.WriteBooleanValue(item.InternalAbsolute);
+            writer.WriteNumberValue((int)item.ExecuteBits);
+            writer.WriteEndArray();
             writer.Flush();
             h.AppendData(encoded.WrittenSpan);
             if (item.Kind == EntryKind.Directory) h.AppendData(childDirHash(item.RelativePath));
@@ -138,20 +159,9 @@ public sealed class TreeManifest
         using var h = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var encoded = new ArrayBufferWriter<byte>(512);
         using var writer = new Utf8JsonWriter(encoded);
+        byte[] Lookup(string child) => result[child];
         foreach (string dir in children.Keys.OrderDescending(StringComparer.Ordinal))
-        {
-            foreach (var item in children[dir].Values)
-            {
-                // Keep v1 canonical JSON and object IDs while reusing the writer and backing array.
-                encoded.ResetWrittenCount();
-                writer.Reset(encoded);
-                JsonSerializer.Serialize(writer, item.FileId == null ? item : item with { FileId = null }, StarryJsonContext.Default.TreeEntry);
-                writer.Flush();
-                h.AppendData(encoded.WrittenSpan);
-                if (item.Kind == EntryKind.Directory) h.AppendData(result[item.RelativePath]);
-            }
-            result.Add(dir, h.GetHashAndReset());
-        }
+            result.Add(dir, AppendDirectory(children[dir].Values, Lookup, h, encoded, writer));
         return result;
     }
 
@@ -181,7 +191,8 @@ public sealed class TreeManifest
         pending.Push("");
         while (pending.TryPop(out var dir))
         {
-            if (leftHashes.TryGetValue(dir, out var a) && rightHashes.TryGetValue(dir, out var b) && a.AsSpan().SequenceEqual(b)) continue;
+            // A metadata-only manifest has no file digests, so its root cannot prove byte equality.
+            if (HashContents && leftHashes.TryGetValue(dir, out var a) && rightHashes.TryGetValue(dir, out var b) && a.AsSpan().SequenceEqual(b)) continue;
             children.TryGetValue(dir, out var left);
             other.children.TryGetValue(dir, out var right);
             IEnumerable<string> names = left?.Keys.AsEnumerable() ?? [];
@@ -191,7 +202,8 @@ public sealed class TreeManifest
                 var before = left?.GetValueOrDefault(name);
                 var after = right?.GetValueOrDefault(name);
                 if (!includeSnapshotOnly && (before?.SnapshotOnly == true || after?.SnapshotOnly == true)) continue;
-                if (before == null || after == null || before with { FileId = null } != after with { FileId = null })
+                if (before == null || after == null || !before.SameContent(after) ||
+                    !HashContents && (before.Length != after.Length || before.LastWriteUtcTicks != after.LastWriteUtcTicks))
                     changed.Add(new(name, before, after));
                 if (before?.Kind == EntryKind.Directory || after?.Kind == EntryKind.Directory) pending.Push(name);
             }

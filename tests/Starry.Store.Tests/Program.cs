@@ -4,14 +4,24 @@ using Starry.Store;
 bool btrfs = args is ["--btrfs", _] && OperatingSystem.IsLinux();
 string parent = args switch
 {
-    [] => Path.GetTempPath(),
+    [] or ["--state"] => Path.GetTempPath(),
     ["--btrfs", var mount] when btrfs && Directory.Exists(mount) && Trees.Probe(mount).Has(VolumeFeatures.TreeSnapshot) => mount,
     ["--refs", var volume] when Trees.Probe(volume).SupportsBlockCloning => volume,
-    _ => throw new ArgumentException("Usage: Starry.Store.Tests [--btrfs <btrfs directory> | --refs <ReFS directory>]")
+    _ => throw new ArgumentException("Usage: Starry.Store.Tests [--state | --btrfs <btrfs directory> | --refs <ReFS directory>]")
 };
 string root = Directory.CreateDirectory(Path.Combine(parent, "ff-history-" + Guid.NewGuid().ToString("N"))).FullName;
 try
 {
+    if (args is ["--state"])
+    {
+        StateChecks.Run(Path.Combine(root, "state"));
+        HistoryChecks.Run(Path.Combine(root, "history"));
+        DeltaCompareChecks.Run(Path.Combine(root, "compare"));
+        PageIntegrityChecks.Run(Path.Combine(root, "page-integrity"));
+        FileHistoryChecks.Run(Path.Combine(root, "file-history"));
+        ParityChecks.Run(Path.Combine(root, "parity"), false);
+        return;
+    }
     // This must precede every store open: it checks the named-journal cache before and after opt-in.
     JournalDefaultsChecks.Run(Path.Combine(root, "journal-defaults"), args is ["--refs", _]);
     BtrfsStoreChecks.Run(Path.Combine(root, "btrfs-store"), required: btrfs);
@@ -35,6 +45,7 @@ try
         ResidentChecks.Run(Path.Combine(root, "resident"));
         DaemonChecks.Run(Path.Combine(root, "daemon"));
     }
+    StateChecks.Run(Path.Combine(root, "state"));
     EngineChecks.Run(Path.Combine(root, "engine"));
     CompactConcurrencyChecks.Run(Path.Combine(root, "compact-concurrency"));
     CompactStructureChecks.Run(Path.Combine(root, "compact-structure"));

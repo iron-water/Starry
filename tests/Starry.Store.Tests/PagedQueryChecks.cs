@@ -4,7 +4,7 @@ using Starry.Store;
 
 // Verifies LogicalWorkspace query wiring (Snapshot, ListDirectory, ListDirectoryPage, Glob, GlobPage,
 // ReadBytes, ReadLines), sparse ChangePlan commits, exact TreeHash parity across full & incremental
-// builds, zero LoadIndex calls on indexed reopened stores, and binary v3 tamper rejection.
+// builds, zero LoadIndex calls on indexed reopened stores, and binary v4 tamper rejection.
 internal static class PagedQueryChecks
 {
     private static void Check(bool ok, string label)
@@ -32,7 +32,7 @@ internal static class PagedQueryChecks
         for (int i = 0; i < 998; i++) File.WriteAllText(Path.Combine(dir, $"r{i:D3}"), "x");
         string db = Path.Combine(root, "db");
         string Pages(GenerationId id) => Path.Combine(db, "generations", id.Value, "manifest.bin");
-        bool HasPages(GenerationId id) => File.ReadAllBytes(Pages(id)).AsSpan().StartsWith("FFPG\x03"u8);
+        bool HasPages(GenerationId id) => File.ReadAllBytes(Pages(id)).AsSpan().StartsWith("FFPG\x04"u8);
         var store = SnapshotStore.Open(db, options);
         var initial = store.Initialize("main", dir);
         Check(HasPages(initial) && store.GetPageIndexReport(initial).Pages == 4, "999 entries use native pages");
@@ -105,10 +105,10 @@ internal static class PagedQueryChecks
         var fullReport = buildStore.GetPageIndexReport(gen0);
         Check(!fullReport.Incremental && fullReport.Pages >= 5, "binary page index built for 1200+ entries");
 
-        // Confirm on-disk binary magic FFPG\x03 and FFPL\x03.
+        // Confirm on-disk binary magic FFPG\x04 and FFPL\x04.
         byte[] rootRaw = File.ReadAllBytes(Path.Combine(storePath, "generations", gen0.Value, "manifest.bin"));
-        Check(rootRaw.AsSpan().StartsWith("FFPG\x03"u8), "large tree uses compact binary root magic");
-        Check(rootRaw.AsSpan(41).StartsWith("FFPL\x03"u8) && rootRaw.AsSpan().IndexOf("FFPD\x03"u8) > 41,
+        Check(rootRaw.AsSpan().StartsWith("FFPG\x04"u8), "large tree uses compact binary root magic");
+        Check(rootRaw.AsSpan(41).StartsWith("FFPL\x04"u8) && rootRaw.AsSpan().IndexOf("FFPD\x04"u8) > 41,
             "the primary manifest stores both leaves and directory hashes");
 
         // Reopen with CollectTimings = true so we can prove zero LoadIndex calls on all paged operations!
@@ -329,6 +329,6 @@ internal static class PagedQueryChecks
             File.WriteAllBytes(file, original);
             File.SetAttributes(file, attributes);
         }
-        Console.WriteLine("PASS PagedQueryChecks: logical queries, sparse ChangePlan, exact RootHash and binary v3 integrity");
+        Console.WriteLine("PASS PagedQueryChecks: logical queries, sparse ChangePlan, exact RootHash and binary v4 integrity");
     }
 }

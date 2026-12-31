@@ -132,7 +132,7 @@ public sealed partial class SnapshotStore
                 }
                 // Returning an unmodified name to its origin also restores the original identity.
                 if (current == null || previous == null || current.Owner != previous.Owner ||
-                    current.Identity != previous.Identity || current.SourcePath != previous.SourcePath || !current.Same(previous)) return false;
+                    current.Identity != previous.Identity || current.SourcePath != previous.SourcePath || !current.SameContent(previous)) return false;
                 SetCurrent(path, previous);
                 return true;
             });
@@ -148,7 +148,7 @@ public sealed partial class SnapshotStore
                     restored.Entry.SnapshotOnly || restored.Owner == null) throw new IOException("Invalid restore source: " + path);
                 // SavePayloads verifies a reused owner under the same GC guard as the final CAS. A no-op
                 // still has to verify the existing bytes: it has no SavePayloads phase of its own.
-                if (restored.Same(old))
+                if (restored.SameContent(old))
                 {
                     store.VerifyOwner(old!, null, ct);
                     return;

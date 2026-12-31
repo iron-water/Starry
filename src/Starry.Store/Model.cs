@@ -13,6 +13,18 @@ public readonly record struct GenerationId(string Value)
     public override string ToString() => Value ?? "";
 }
 
+/// <summary>Content identity shared by all generations of the same tree.</summary>
+public readonly record struct StateId(string Value)
+{
+    public override string ToString() => Value ?? "";
+}
+
+/// <summary>A case-sensitive store pointer. Slashes group names without creating directories.</summary>
+public readonly record struct RefName(string Value)
+{
+    public override string ToString() => Value ?? "";
+}
+
 public sealed record StoreOptions
 {
     /// <summary>Admission limits for explicit deferred destruction. Zero disables queuing.</summary>
@@ -101,10 +113,10 @@ internal sealed record Item(TreeEntry Entry, GenerationId? Owner, FileAttributes
     // A namespace move can reuse the immutable bytes under their original owner-relative name.
     public string? OwnerPath { get; init; }
     internal string SourcePath => OwnerPath ?? Path;
-    internal bool Same(Item? other) => other != null && (Entry with { FileId = null }) == (other.Entry with { FileId = null }) &&
-        Policy == other.Policy && ComparableAttributes(Attributes) == ComparableAttributes(other.Attributes);
-    private static FileAttributes ComparableAttributes(FileAttributes attributes) => attributes &
-        (FileAttributes.Hidden | FileAttributes.ReadOnly | FileAttributes.System | FileAttributes.Archive);
+    internal bool SameContent(Item? other) => Entry.SameContent(other?.Entry);
+    // Only a scan can compare physical metadata, including the live file ID and write time.
+    internal bool SameEntry(Item? other) => other != null && Entry == other.Entry &&
+        Policy == other.Policy && Attributes == other.Attributes;
 }
 internal sealed record Revision(GenerationId Id, GenerationId? StorageParent, int Depth, UsnCursor? Cursor, Guid? RootId,
     string PolicyVersion, Item[] Updates, string[] Removed, GenerationId[] LogicalParents, DateTime CreatedUtc,
@@ -156,7 +168,7 @@ public sealed partial class SnapshotStore
     }
     // Reject incompatible markers before opening any generation or starting recovery.
     private static readonly string Platform = OperatingSystem.IsWindows() ? "Windows" : "Unix";
-    private static readonly string CurrentFormat = "Starry.Store/3/" + Platform;
+    private static readonly string CurrentFormat = "Starry.Store/4/" + Platform;
     private static readonly byte[] FormatBytes = Encoding.UTF8.GetBytes("\"" + CurrentFormat + "\"");
 
     internal static bool HasCurrentFormat(ReadOnlySpan<byte> marker) => marker.SequenceEqual(FormatBytes);
@@ -263,6 +275,32 @@ public sealed partial class SnapshotStore
         try { id = Head(branch); return true; }
         catch (FileNotFoundException) { id = default; return false; }
     }
+    public GenerationId GetRef(RefName name) => Head(name.Value);
+    public bool TryGetRef(RefName name, out GenerationId id) => TryHead(name.Value, out id);
+
+    /// <summary>Compare and swap a GC root. A null expectation creates a new ref. A null target removes it.</summary>
+    public bool TryUpdateRef(RefName name, GenerationId? expected, GenerationId? next, CancellationToken ct = default)
+    {
+        if (expected == null && next == null) throw new ArgumentException("A ref update needs an expected or target generation.");
+        using var access = Enter(ct);
+        using var guard = LockBranch(name.Value, ct);
+        GenerationId? actual = TryGetRef(name, out var head) ? head : null;
+        if (actual != expected) return false;
+        if (next is { } target)
+        {
+            EnsureAvailable(target);
+            _ = ReadRoot(target, ct);
+            ct.ThrowIfCancellationRequested();
+            Write(HeadPath(name.Value), new Pointer(name.Value, target), overwrite: expected.HasValue);
+        }
+        else
+        {
+            ct.ThrowIfCancellationRequested();
+            File.Delete(HeadPath(name.Value));
+        }
+        return true;
+    }
+
     public void CreateBranch(string branch, GenerationId from)
     {
         using var access = Enter();
@@ -301,11 +339,12 @@ public sealed partial class SnapshotStore
         string root = CheckRoot(source);
         var first = Capture(root, null, null, ct);
         ct.ThrowIfCancellationRequested();
+        var digest = first.ManifestDigest ?? throw new InvalidDataException("Missing initial manifest digest.");
         Write(HeadPath(branch), new Pointer(branch, first.Revision.Id), false);
-        RememberInitial(first.Revision, first.ManifestDigest);
+        RememberInitial(first.Revision, digest);
         // A first import has a single storage manifest. Its digest authenticates exactly this index.
         ManifestStamp[]? proof = Options.ReadIndexCacheEntries > 0 && first.Index.Items.Count <= Options.ReadIndexCacheEntries
-            ? [new(first.Revision.Id, first.ManifestDigest)] : null;
+            ? [new(first.Revision.Id, digest)] : null;
         lock (spareGate) spare = (first.Revision, first.Index, proof);
         return first.Revision.Id;
     }

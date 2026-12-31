@@ -61,7 +61,7 @@ public sealed partial class SnapshotStore
             foreach (var item in index.Items.Values)
             {
                 ct.ThrowIfCancellationRequested();
-                if (PolicyOf(item.Path) == EntryPolicy.Exclude) continue;
+                if (PolicyOf(item.Path) is EntryPolicy.Derived or EntryPolicy.Exclude) continue;
                 if (!completeTree && hot.Count > 0 && item.Entry.Kind is not (EntryKind.File or EntryKind.Directory))
                     completeTree = Selected(item.Path) || hotParents.Contains(item.Path);
                 if (item.Entry.Kind != EntryKind.File || completeTree || Selected(item.Path)) first.Set(item.Path, item);
@@ -73,7 +73,7 @@ public sealed partial class SnapshotStore
                 rest.Clear();
             }
             var tracking = ForkBaseline.Begin(root, revision, index, Options);
-            Apply(root, new(), first, ct, tracking: tracking);
+            Apply(root, new(), first, ct, tracking: tracking, initializing: true);
             ct.ThrowIfCancellationRequested();
             var ws = new Workspace(this, binding, lease);
             ws.StartFill(revision, index, rest, options.BatchSize, ct, tracking);
@@ -222,7 +222,7 @@ public sealed partial class Workspace
                     using (store.Enter(ct))
                     {
                         VerifyRoot(binding);
-                        try { store.Apply(binding.Root, new(), batch, ct, reservations, tracking: tracking); }
+                        try { store.Apply(binding.Root, new(), batch, ct, reservations, tracking: tracking, initializing: true); }
                         catch (AggregateException ex) when (ex.Flatten().InnerExceptions.All(e => e is IOException or UnauthorizedAccessException))
                         {
                             throw new IOException("Deferred copy failed. Existing paths were not overwritten.", ex);

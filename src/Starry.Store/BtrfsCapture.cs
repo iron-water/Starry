@@ -2,7 +2,7 @@ namespace Starry.Store;
 
 public sealed partial class SnapshotStore
 {
-    // A full v3 revision owns each payload at its canonical relative name. No second copy of
+    // A full revision owns each payload at its canonical relative name. No second copy of
     // unchanged data and no new manifest encoding. Logical history is independent of storage depth.
     private CaptureResult? TryCaptureBtrfs(string root, Revision? previous, DirectoryIndex prior, CancellationToken ct,
         GenerationId? mergedParent, CommitMetadata? metadata)
@@ -69,7 +69,7 @@ public sealed partial class SnapshotStore
                 var item = entries[i];
                 if (prior.Items.TryGetValue(item.Path, out var old))
                 {
-                    if (item.Same(old)) changed--;
+                    if (item.SameContent(old)) changed--;
                     // Without a rename proof only the same name and kind inherit logical identity,
                     // just as they do for a non-journal ScanCore.
                     if (item.Entry.Kind == old.Entry.Kind) item = item with { LogicalId = old.LogicalId };
@@ -81,11 +81,25 @@ public sealed partial class SnapshotStore
             }
             CheckBtrfsLimits(index.FileCount, index.Bytes);
             if (index.FileCount != scan.HashedFiles || index.Items.Count != entries.Length || import != null &&
-                (import.Updates.Count != entries.Length || import.Updates.Any(i => !i.Same(index.Items.GetValueOrDefault(i.Path)))))
+                (import.Updates.Count != entries.Length || import.Updates.Any(i => !i.SameContent(index.Items.GetValueOrDefault(i.Path)))))
                 throw new InvalidDataException("Incomplete or inconsistent subvolume import.");
             _ = CheckFrozen(files, frozen);
             if (source.IsRoot ? !Btrfs.IsSameRoot(root, source) : !Btrfs.IsSimpleDirectory(root, source, ct))
                 throw new IOException("Snapshot source replaced during capture.");
+            if (previous != null && changed == 0 && previous.PolicyVersion == Options.PolicyVersion &&
+                (mergedParent == null || mergedParent == previous.Id))
+            {
+                // The staged subvolume will be discarded. Keep only live metadata, never its owners.
+                foreach (var item in entries)
+                {
+                    var old = prior.Items[item.Path];
+                    if (item.SameEntry(old)) continue;
+                    prior.Set(item.Path, old with { Entry = item.Entry, Attributes = item.Attributes });
+                    (prior.PendingMetadata ??= new(Trees.PathComparer)).Add(item.Path);
+                }
+                return new(previous, prior, new(previous.Id, 0, false, 0, reason)
+                    { HashedFiles = scan.HashedFiles, ScannedDirectories = scan.ScannedDirectories }, null, false);
+            }
             Array.Sort(entries, static (a, b) => string.CompareOrdinal(a.Path, b.Path));
             var report = new Checkpoint(id, changed, false, 0, reason)
                 { HashedFiles = scan.HashedFiles, ScannedDirectories = scan.ScannedDirectories };

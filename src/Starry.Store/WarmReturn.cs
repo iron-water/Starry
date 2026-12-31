@@ -234,7 +234,11 @@ public sealed partial class WarmPool
             if (SnapshotStore.Identity(file) != item.Entry.FileId) return null;
             Trees.DeleteSingleEntry(file, false);
         }
-        if (replace.FileCount > 0) store.Apply(path, new(), replace, ct, privateCopy: true);
+        if (replace.FileCount > 0)
+        {
+            store.Apply(path, new(), replace, ct, privateCopy: true);
+            foreach (var item in replace.Items.Values) index.Set(item.Path, item);
+        }
         var tracking = ForkBaseline.Begin(path, basis, index, store.Options);
         if (tracking == null) return null;
         // The identity vector was verified when this tree was adopted and the journal above explained every later

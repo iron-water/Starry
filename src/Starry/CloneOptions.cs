@@ -3,9 +3,9 @@ namespace Starry;
 public enum CloneMode { Auto, RequireBlockClone, PhysicalCopy }
 
 /// <summary>
-/// Three-way policy for one source entry of CloneDirectory. Track and SnapshotOnly both materialize the entry so it
+/// Per-path policy for one source entry of CloneDirectory. Track and SnapshotOnly both materialize the entry so it
 /// can be restored; SnapshotOnly additionally marks it in the manifest for callers whose ordinary diff ignores it.
-/// Exclude skips the entry before anything is copied or recorded (a directory prunes its whole subtree).
+/// Derived and Exclude prune the entry and any descendants before copying or recording.
 /// </summary>
 public enum EntryPolicy
 {
@@ -13,6 +13,8 @@ public enum EntryPolicy
     Track,
     /// <summary>Copy the entry like Track, but mark it SnapshotOnly in the manifest; ordinary diffs ignore it.</summary>
     SnapshotOnly,
+    /// <summary>Generated local output. Omit it from snapshots and leave existing outputs in place on restore.</summary>
+    Derived,
     /// <summary>Skip the entry completely. Directories are pruned and nothing is recorded.</summary>
     Exclude
 }
@@ -54,7 +56,7 @@ public sealed record CloneOptions
     internal HashSet<string>? HardLinkMembers { get; init; }
     /// <summary>
     /// Per-entry policy for CloneDirectory. Called with the source-relative path (platform separators); null tracks
-    /// everything. Exclude prunes the entry and its subtree; SnapshotOnly materializes the entry like Track but marks
+    /// everything. Derived and Exclude prune the entry and its subtree. SnapshotOnly materializes the entry like Track but marks
     /// it in <see cref="ManifestSink"/>, and <see cref="TreeManifest.Compare"/> ignores marked paths.
     /// </summary>
     public Func<string, EntryPolicy>? Policy { get; init; }

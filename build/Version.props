@@ -1,7 +1,7 @@
 <Project>
   <!-- Shared by the four product projects, including source-only vendor checkouts. -->
   <PropertyGroup>
-    <Version Condition="'$(Version)' == ''">0.3.1</Version>
+    <Version Condition="'$(Version)' == ''">0.3.2</Version>
     <IncludeSourceRevisionInInformationalVersion>true</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
 </Project>

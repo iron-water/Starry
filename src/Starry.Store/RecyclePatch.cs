@@ -29,7 +29,7 @@ public sealed partial class SnapshotStore
         {
             ct.ThrowIfCancellationRequested();
             var next = target.Items.GetValueOrDefault(old.Path);
-            if (!old.Same(next) || old.Owner != next?.Owner || old.OwnerPath != next?.OwnerPath) changes.Add(old.Path, next);
+            if (!old.SameContent(next) || old.Owner != next?.Owner || old.OwnerPath != next?.OwnerPath) changes.Add(old.Path, next);
         }
         foreach (var item in target.Items.Values)
             if (!index.Items.ContainsKey(item.Path)) changes.Add(item.Path, item);
@@ -116,11 +116,13 @@ public sealed partial class SnapshotStore
             // Never retain a foreign object just because the name, timestamp and bytes match. This also
             // prevents imported directories, their ACLs and alternate streams from crossing the boundary.
             if (actual != null && desired != null && index.Names.ContainsKey(actual.Entry.FileId!.Value) &&
-                actual.Path == desired.Path && (actual.Same(desired) ||
+                actual.Path == desired.Path && (actual.SameContent(desired) ||
                 actual.Entry.Kind == EntryKind.Directory && desired.Entry.Kind == EntryKind.Directory))
             {
                 var bound = WithIdentity(desired, actual.Entry.FileId.Value);
-                if (!actual.Same(desired)) attributes.Add(bound);
+                if (bound.Entry.Kind == EntryKind.File)
+                    bound = bound with { Entry = bound.Entry with { LastWriteUtcTicks = actual.Entry.LastWriteUtcTicks } };
+                if ((actual.Attributes & PortableFlags) != (desired.Attributes & PortableFlags)) attributes.Add(bound);
                 if (bound != old) rebound.Add(name, bound);
                 continue;
             }

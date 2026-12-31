@@ -19,7 +19,7 @@ public sealed partial class SnapshotStore
         verifyFallback = false;
         if (!OperatingSystem.IsLinux() || Options.Policy != null || target.LinkCount != 0 ||
             basis.PolicyVersion != Options.PolicyVersion) return null;
-        // A v3 restore can contain the same manifest over an ordinary directory.
+        // A restore can contain the same manifest over an ordinary directory.
         if (!Options.UseTreeSnapshots && basis.RootId?.ToString("N") != basis.Id.Key) return null;
         ct.ThrowIfCancellationRequested();
         if (target.Items.Values.Any(i => i.Policy != EntryPolicy.Track)) return null;
@@ -52,11 +52,10 @@ public sealed partial class SnapshotStore
 
     private void VerifyBtrfsFork(string root, DirectoryIndex target, CancellationToken ct)
     {
-        // Start with no prior IDs, cursor or index. Compare every path, mode, timestamp, length and
-        // v3 digest. An unavailable or stale proof must not turn a bad source into a valid cold fork.
+        // Hash every file without trusting a previous cursor or metadata.
         var actual = Scan(root, null, new(), ct);
         if (actual.Updates.Count != target.Items.Count || actual.HashedFiles != target.FileCount ||
-            actual.Updates.Any(item => !item.Same(target.Items.GetValueOrDefault(item.Path))))
+            actual.Updates.Any(item => !item.SameContent(target.Items.GetValueOrDefault(item.Path))))
             throw new InvalidDataException("Fork does not match the verified generation manifest.");
     }
 }

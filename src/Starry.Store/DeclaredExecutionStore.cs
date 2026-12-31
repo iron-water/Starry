@@ -114,7 +114,7 @@ public sealed partial class SnapshotStore
         // compare this directory against the full tree. Only the actual selected delta is staged.
         var delta = Scan(directory.Root, null, projection, ct);
         delta.Removed.ExceptWith(directory.Paths.Parents);
-        delta.Updates.RemoveAll(i => directory.Paths.Parents.Contains(i.Path) || i.Same(projection.Items.GetValueOrDefault(i.Path)));
+        delta.Updates.RemoveAll(i => directory.Paths.Parents.Contains(i.Path) || i.SameContent(projection.Items.GetValueOrDefault(i.Path)));
         bool changed = delta.Updates.Count != 0 || delta.Removed.Count != 0;
         if (changed) SaveDeclared(directory, basis, projection, delta, ct);
         directory.CheckRoot();

@@ -40,9 +40,12 @@ internal static class FileHistoryChecks
 
             File.WriteAllText(P("work/notes.txt"), "n1\nn2\n");
             File.SetLastWriteTimeUtc(P("work/notes.txt"), new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc));
+            Check(work.Checkpoint().Id == g2, "metadata alone leaves the generation unchanged");
+            File.WriteAllText(P("work/draft.txt"), "draft");
             g3 = work.Checkpoint().Id;
-            Check(store.Publish(work, "main", g2).Published, "publish metadata-only edit");
+            Check(store.Publish(work, "main", g2).Published, "publish a draft alongside the touch");
 
+            File.Delete(P("work/draft.txt"));
             File.Delete(P("work/notes.txt"));
             g4 = work.Checkpoint().Id;
             Check(store.Publish(work, "main", g3).Published, "publish deletion");
@@ -88,8 +91,8 @@ internal static class FileHistoryChecks
         Check(store.GetFileHistory("main", "missing.txt") is { Versions.Count: 0, Stop: HistoryStop.Root, Inspected: 5 },
             "an absent path has no versions");
         var notes = store.GetFileHistory("main", "notes.txt");
-        Check(notes.Versions.Select(v => (v.Generation, v.Change)).SequenceEqual([(g4, FileChangeKind.Deleted), (g3, FileChangeKind.Modified), (s0, FileChangeKind.Created)]),
-            "deletions and metadata-only edits are both recorded");
+        Check(notes.Versions.Select(v => (v.Generation, v.Change)).SequenceEqual([(g4, FileChangeKind.Deleted), (s0, FileChangeKind.Created)]),
+            "file history ignores a metadata-only edit and records deletion");
         Check(notes.Versions[0].Entry is null && notes.Versions[0].Owner is null && !notes.Versions[0].ContentReadable,
             "a deleted version has no entry or payload");
 

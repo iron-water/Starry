@@ -1,6 +1,6 @@
 namespace Starry.Store;
 
-internal sealed record CaptureResult(Revision Revision, DirectoryIndex Index, Checkpoint Report, byte[] ManifestDigest,
+internal sealed record CaptureResult(Revision Revision, DirectoryIndex Index, Checkpoint Report, byte[]? ManifestDigest,
     bool SimpleWindow);
 
 public sealed partial class SnapshotStore
@@ -14,7 +14,7 @@ public sealed partial class SnapshotStore
             var policy = Options.Policy(current);
             if (!Enum.IsDefined(policy)) throw new InvalidDataException("Unknown path policy.");
             if (policy == EntryPolicy.Exclude) return policy;
-            if (policy == EntryPolicy.SnapshotOnly) result = policy;
+            if (policy == EntryPolicy.Derived || policy == EntryPolicy.SnapshotOnly && result == EntryPolicy.Track) result = policy;
         }
         return result;
     }
@@ -219,6 +219,7 @@ public sealed partial class SnapshotStore
             {
                 string relative = Path.Combine(directory, info.Name);
                 var policy = PolicyOf(relative);
+                if (policy == EntryPolicy.Derived) return;
                 if (recycling != null && (info.Link || info.Id == null || policy == EntryPolicy.Exclude ||
                     Trees.CheckedRelative(relative) != relative))
                     throw new InvalidDataException("Unsupported returned entry: " + relative);
@@ -283,7 +284,7 @@ public sealed partial class SnapshotStore
                     new TreeEntry(path, EntryKind.Directory, FileId: info.Id);
                 var item = new Item(entry with { SnapshotOnly = policy == EntryPolicy.SnapshotOnly }, null, info.Attributes, policy)
                     { LogicalId = LogicalIdentity(info, old, entry.Kind) };
-                if (old != item) updates.Add(item);
+                if (!item.SameEntry(old)) updates.Add(item);
                 return;
             }
             if (recycling?.Captured(path) is { } saved && saved.Path == path && saved.Entry.FileId == info.Id &&
@@ -394,7 +395,7 @@ public sealed partial class SnapshotStore
                 { SnapshotOnly = policy == EntryPolicy.SnapshotOnly };
             var item = new Item(entry, prior?.Owner ?? id, info.Attributes, policy)
                 { OwnerPath = prior?.SourcePath == path ? null : prior?.SourcePath, LogicalId = LogicalIdentity(info, old, EntryKind.File) };
-            if (old != item) updates.Add(item);
+            if (!item.SameEntry(old)) updates.Add(item);
         }
     }
 
@@ -402,7 +403,7 @@ public sealed partial class SnapshotStore
     {
         var d = Scan(root, previous, index, ct);
         var changes = d.Removed.Select(path => new TreeChange(path, index.Items[path].Entry, null))
-            .Concat(d.Updates.Where(i => !i.Same(index.Items.GetValueOrDefault(i.Path)))
+            .Concat(d.Updates.Where(i => !i.SameContent(index.Items.GetValueOrDefault(i.Path)))
                 .Select(i => new TreeChange(i.Path, index.Items.GetValueOrDefault(i.Path)?.Entry, i.Entry)))
             .OrderBy(c => c.RelativePath, StringComparer.Ordinal).ToArray();
         return new(previous.Id, changes, d.Incremental, d.Records, d.Overflow, d.Reason);
@@ -429,10 +430,37 @@ public sealed partial class SnapshotStore
         // of the old identity vector. Payload owners and logical history still point to the old tree.
         bool replaced = missing.Count >= HashBatchSize && missing.Count == index.Items.Count;
         bool emptyBase = replaced || index.Items.Count == 0;
-        int changed = missing.Count + (emptyBase ? updates.Count : updates.Count(i => !i.Same(index.Items.GetValueOrDefault(i.Path))));
+        int changed = missing.Count + (emptyBase ? updates.Count : updates.Count(i => !i.SameContent(index.Items.GetValueOrDefault(i.Path))));
         // A current-only collection can compact the base of an already-open handle in another process.
         if (previous is { Depth: > 0 } && File.Exists(CutPath(previous.Id))) previous = ReadRevision(previous.Id);
+        // Keep the physical index current for verification and later journal scans. Persist the
+        // refreshed identities with the next real delta, never as a standalone generation.
+        if (previous != null && changed == 0 && previous.PolicyVersion == Options.PolicyVersion &&
+            (mergedParent == null || mergedParent == previous.Id))
+        {
+            if (index.FileCount > Options.MaxFiles || index.Bytes > Options.MaxLogicalBytes)
+                throw new NotSupportedException($"Checkpoint exceeds configured limits ({index.FileCount} files, {index.Bytes} bytes).");
+            foreach (var item in updates) index.Set(item.Path, null);
+            foreach (var item in updates)
+            {
+                index.Set(item.Path, item);
+                (index.PendingMetadata ??= new(Trees.PathComparer)).Add(item.Path);
+            }
+            var live = previous.Fork is { } fork && rootId is { } rootIdentity
+                ? previous with { Fork = fork with { RootId = rootIdentity, Cursor = next } }
+                : previous with { RootId = rootId, Cursor = next, Fork = null };
+            return new(live, index, new(previous.Id, 0, incremental, records, reason)
+                { HashedFiles = scan.HashedFiles, ReusedHashes = scan.ReusedHashes, ScannedDirectories = scan.ScannedDirectories },
+                null, scan.SimpleWindow);
+        }
         bool compact = previous == null || replaced || previous.Depth + 1 >= Options.CompactEvery;
+        if (!compact && index.PendingMetadata is { } pending)
+        {
+            pending.ExceptWith(missing);
+            foreach (var item in updates) pending.Remove(item.Path);
+            foreach (string path in pending) updates.Add(index.Items[path]);
+        }
+        index.PendingMetadata = null;
         int shared = Options.OwnerCapacity == 0 ? 0 : ShareSmallFiles(root, id, updates, ct);
         if (emptyBase) index = new DirectoryIndex(updates.Count);
         else

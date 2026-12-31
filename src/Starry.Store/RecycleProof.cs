@@ -92,9 +92,10 @@ internal sealed class RecycleProof(Revision basis, DirectoryIndex index, StoreOp
             throw new InvalidDataException("Unsupported workspace mutation.");
     }
 
+    // A touched file can still match. The caller hashes it before deciding whether to retain it.
     internal bool CanRetain(string name, DirectoryIdentities.Entry info) =>
         info.Id is Guid id && Index.Names.ContainsKey(id) && Target(name) is { Entry.Kind: EntryKind.File } target &&
-        target.Path == name && target.Entry.Length == info.Length && target.Entry.LastWriteUtcTicks == info.UtcTicks;
+        target.Path == name && target.Entry.Length == info.Length;
 
     private ResidentJournal? tracker;
     private ResidentJournal.IdleGuard? guard;

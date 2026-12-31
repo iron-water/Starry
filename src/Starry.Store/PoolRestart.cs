@@ -198,7 +198,7 @@ public sealed partial class WarmPool
         catch { Native.DeleteVerified(path, root, directory: true); throw; }
         CheckEntry(restartOwner!, path, root);
         tracking = ForkBaseline.Begin(path, basis, index, store.Options);
-        if (tracking?.RootId == root) store.Apply(path, new(), index, ct, tracking: tracking);
+        if (tracking?.RootId == root) store.Apply(path, new(), index, ct, tracking: tracking, initializing: true);
         else tracking = null;
         return index;
     }

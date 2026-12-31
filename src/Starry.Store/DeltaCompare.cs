@@ -185,7 +185,7 @@ public sealed partial class SnapshotStore
             // A folded name can be absent on both ends, for instance a path created and deleted again
             // inside one chain; that is the one case the complete comparison never sees as a change.
             if (before is null && after is null) continue;
-            if (before is null || after is null || before with { FileId = null } != after with { FileId = null })
+            if (before is null || after is null || !before.SameContent(after))
                 changes.Add(new(before?.RelativePath ?? after!.RelativePath, before, after));
         }
         changes.Sort(static (left, right) => string.CompareOrdinal(left.RelativePath, right.RelativePath));

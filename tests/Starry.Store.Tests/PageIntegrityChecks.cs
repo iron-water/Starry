@@ -24,8 +24,8 @@ internal static class PageIntegrityChecks
         string path = Manifest(store, id);
         byte[] file = File.ReadAllBytes(path);
         var body = file.AsSpan(RootOffset(file));
-        int next = file.AsSpan(FirstPage + 5).IndexOf("FFPL\x03"u8);
-        int end = next < 0 ? file.AsSpan().IndexOf("FFPD\x03"u8) : FirstPage + 5 + next;
+        int next = file.AsSpan(FirstPage + 5).IndexOf("FFPL\x04"u8);
+        int end = next < 0 ? file.AsSpan().IndexOf("FFPD\x04"u8) : FirstPage + 5 + next;
         var leaf = file[FirstPage..end];
         int digest = body.IndexOf(SHA256.HashData(leaf));
         if (digest < 0) throw new InvalidOperationException("Fixture leaf digest not found.");
@@ -83,10 +83,10 @@ internal static class PageIntegrityChecks
         string file = Manifest(store, built);
         byte[] original = File.ReadAllBytes(file);
         int offset = RootOffset(original);
-        int second = FirstPage + 5 + original.AsSpan(FirstPage + 5).IndexOf("FFPL\x03"u8);
-        int dirs = original.AsSpan().IndexOf("FFPD\x03"u8);
+        int second = FirstPage + 5 + original.AsSpan(FirstPage + 5).IndexOf("FFPL\x04"u8);
+        int dirs = original.AsSpan().IndexOf("FFPD\x04"u8);
         int fence = offset + original.AsSpan(offset).IndexOf(SHA256.HashData(original.AsSpan(FirstPage, second - FirstPage)));
-        Check(original.AsSpan().StartsWith("FFPG\x03"u8) && second > FirstPage && dirs > second && offset > dirs && fence >= offset,
+        Check(original.AsSpan().StartsWith("FFPG\x04"u8) && second > FirstPage && dirs > second && offset > dirs && fence >= offset,
             "the root names the exact FFPL bytes before the FFPD block");
 
         void RejectBytes(byte[] bytes, string label)
@@ -122,8 +122,9 @@ internal static class PageIntegrityChecks
         RejectBytes(original[..20], "truncated header");
         RejectBytes(original[..^1], "cut root");
         RejectBytes([.. original, 0], "trailing data");
-        RejectBytes([.. "FFGEN\x01"u8, .. original[6..]], "v1 generation in v3 store");
-        RejectBytes([.. "FFGEN\x02"u8, .. original[6..]], "v2 generation in v3 store");
+        RejectBytes([.. "FFGEN\x01"u8, .. original[6..]], "v1 generation in v4 store");
+        RejectBytes([.. "FFGEN\x02"u8, .. original[6..]], "v2 generation in v4 store");
+        RejectBytes([.. "FFPG\x03"u8, .. original[5..]], "v3 generation in v4 store");
         var oversized = original.ToArray();
         BinaryPrimitives.WriteInt32LittleEndian(oversized.AsSpan(5), int.MaxValue);
         RejectBytes(oversized, "oversized root before allocation");
@@ -189,7 +190,7 @@ internal static class PageIntegrityChecks
         Check(!File.Exists(file) && store.GetPageIndexReport(next) is { Incremental: false, SharedPages: 0 } &&
             SnapshotStore.Open(store.Root).Manifest(next).RootHash == beforeCut, "history cut materializes all inherited pages before retirement");
 
-        // Fork identity overlay (FFPI\x03): shares unchanged leaves while rebinding FileIds across Stat, List, Manifest, G2, and GC.
+        // Fork identity overlay (FFPI\x04): shares unchanged leaves while rebinding FileIds across Stat, List, Manifest, G2, and GC.
         if (OperatingSystem.IsWindows())
         {
             string forkDir = Path.Combine(root, "ffpi-fork");
@@ -204,7 +205,7 @@ internal static class PageIntegrityChecks
                     "fork first checkpoint shares unchanged leaves via FFPI");
                 string cp1File = Manifest(store, cp1.Id);
                 byte[] cp1Bytes = File.ReadAllBytes(cp1File);
-                int ffpiPos = cp1Bytes.AsSpan().IndexOf("FFPI\x03"u8);
+                int ffpiPos = cp1Bytes.AsSpan().IndexOf("FFPI\x04"u8);
                 Check(ffpiPos > FirstPage, "fork first checkpoint writes FFPI table");
 
                 var parentEntry = store.Stat(next, untouched);
@@ -240,7 +241,7 @@ internal static class PageIntegrityChecks
                 var beforeFfpiCut = store.Manifest(cp2.Id).RootHash;
                 store.CollectGarbage(new() { CurrentOnly = true });
                 byte[] compacted = File.ReadAllBytes(Manifest(store, cp2.Id));
-                Check(compacted.AsSpan().IndexOf("FFPI\x03"u8) < 0 &&
+                Check(compacted.AsSpan().IndexOf("FFPI\x04"u8) < 0 &&
                     store.GetPageIndexReport(cp2.Id) is { Incremental: false, SharedPages: 0 } &&
                     SnapshotStore.Open(store.Root).Manifest(cp2.Id).RootHash == beforeFfpiCut &&
                     SnapshotStore.Open(store.Root).Stat(cp2.Id, untouched)?.FileId == rebound,

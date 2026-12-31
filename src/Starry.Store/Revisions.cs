@@ -16,6 +16,7 @@ internal sealed class DirectoryIndex(int capacity = 0)
     private TreeManifest? tree;
     // A private workspace has rebound these IDs, but no generation contains the vector yet.
     internal byte[]? PendingIds { get; set; }
+    internal HashSet<string>? PendingMetadata { get; set; }
 
     internal static DirectoryIndex FromSnapshot(int count, IEnumerable<Item> items, TreeManifest validated, CancellationToken ct)
     {
@@ -58,6 +59,7 @@ internal sealed class DirectoryIndex(int capacity = 0)
     internal bool RewindLease(CancellationToken ct, Dictionary<string, Item>? checkpointFiles)
     {
         var saved = undo ?? throw new InvalidOperationException("Untracked lease.");
+        PendingMetadata = null;
         undo = null;
         if (Ambiguous) throw new InvalidDataException("Ambiguous workspace identity.");
         // Remove all new identities first, including both sides of swaps and case-only renames.
@@ -141,7 +143,7 @@ public sealed partial class SnapshotStore
 
     internal static void ValidateItem(Item item)
     {
-        if (item.LogicalId == Guid.Empty || !Enum.IsDefined(item.Policy) || item.Policy == EntryPolicy.Exclude || !IsCanonicalPath(item.Path) ||
+        if (item.LogicalId == Guid.Empty || !Enum.IsDefined(item.Policy) || item.Policy is EntryPolicy.Derived or EntryPolicy.Exclude || !IsCanonicalPath(item.Path) ||
             (item.Entry.Kind == EntryKind.File) != item.Owner.HasValue) throw new InvalidDataException("Malformed stored item.");
         if (item.Owner is { } owner) _ = owner.Key;
         if (item.OwnerPath != null && (!item.Owner.HasValue || !IsCanonicalPath(item.OwnerPath)))
@@ -163,6 +165,13 @@ public sealed partial class SnapshotStore
         return index;
     }
     internal string Source(Item item) => Path.Combine(Generation(item.Owner!.Value), "files", Trees.CheckedRelative(item.SourcePath));
+    /// <summary>Read the authenticated tree digest without materializing any file or leaf page.</summary>
+    public StateId GetStateId(GenerationId id, CancellationToken ct = default)
+    {
+        using var access = Enter(ct);
+        return new(ReadRoot(id, ct).TreeHash);
+    }
+
     public TreeManifest Manifest(GenerationId id)
     {
         using var access = Enter();
@@ -311,6 +320,7 @@ public sealed partial class SnapshotStore
         }
         else
         {
+            File.SetLastWriteTimeUtc(dest, new DateTime(item.Entry.LastWriteUtcTicks, DateTimeKind.Utc));
             // A cached source belongs to another capture. Keep this owner's own mode before sealing.
             if (cloneSource != null && !OperatingSystem.IsWindows() && item.Entry.Mode is { } mode) File.SetUnixFileMode(dest, mode);
             File.SetAttributes(dest, File.GetAttributes(dest) | FileAttributes.ReadOnly);
@@ -370,7 +380,7 @@ public sealed partial class SnapshotStore
     internal CloneOptions FileOptions => new()
     {
         Mode = Options.CloneOptions.Mode, SmallFileBytes = Options.CloneOptions.SmallFileBytes,
-        CopyBufferBytes = Options.CloneOptions.CopyBufferBytes, PreserveTimestamps = true
+        CopyBufferBytes = Options.CloneOptions.CopyBufferBytes, PreserveTimestamps = false
     };
     internal static Guid? Identity(string path) => OperatingSystem.IsWindows() ? Native.FileIdentity(path) : BtrfsIdentity(path);
 }

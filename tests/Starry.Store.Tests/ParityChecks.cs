@@ -35,7 +35,7 @@ internal static class ParityChecks
         Verify(first.Id);
         using (var edit = File.OpenWrite(file)) edit.WriteByte(bytes[0]);
         var same = w.Checkpoint();
-        Check(!File.Exists(Path.Combine(db, "generations", same.Id.Value, "files", "big")), "identical dirty bytes keep previous owner");
+        Check(same.Id == first.Id && same.ChangedPaths == 0, "identical dirty bytes keep the previous generation and owner");
         Verify(same.Id);
         bytes[7] ^= 2;
         var replacement = Path.Combine(root, "replacement");

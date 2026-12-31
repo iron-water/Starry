@@ -9,7 +9,7 @@ public sealed record IndexedChildren(IReadOnlyList<TreeEntry> Entries, string? N
 
 public sealed partial class SnapshotStore
 {
-    // manifest.bin = FFPG3 | root length | SHA256(root) | local leaves | directory hashes | root.
+    // manifest.bin = FFPG4 | root length | SHA256(root) | local leaves | directory hashes | root.
     // A fence owns (previous, Last] and identifies an immutable byte range in this generation or
     // one of its storage ancestors. Only locally rewritten delta leaves have an update bitmap.
     private const int LeafCount = 256;
@@ -71,10 +71,10 @@ public sealed partial class SnapshotStore
     private static byte[] RootBytes(FileStream file, out byte[] digest, out long offset)
     {
         Span<byte> header = stackalloc byte[HeaderLength];
-        if (file.Length < header.Length) throw new InvalidDataException("Truncated Store v3 manifest.");
+        if (file.Length < header.Length) throw new InvalidDataException("Truncated Store v4 manifest.");
         file.ReadExactly(header);
         if (!header[..5].SequenceEqual(PagedIndexBinary.RootMagic))
-            throw new InvalidDataException("Incompatible manifest. Expected an FFPG Store v3 root.");
+            throw new InvalidDataException("Incompatible manifest. Expected an FFPG Store v4 root.");
         int length = BinaryPrimitives.ReadInt32LittleEndian(header[5..]);
         offset = file.Length - length;
         if (length is < 1 or > MaxPageBytes || offset < HeaderLength) throw new InvalidDataException("Invalid root size.");
