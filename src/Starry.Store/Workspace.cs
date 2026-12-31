@@ -50,6 +50,8 @@ public sealed partial class SnapshotStore
     public Workspace OpenWorkspace(string directory) => Connect(directory, null, false, default);
 
     internal Workspace OpenSlotWorkspace(string directory) => Connect(directory, null, false, default, nonBlocking: true);
+    internal Workspace ForkSlot(GenerationId generation, string directory, CancellationToken ct) =>
+        Connect(directory, null, true, ct, generation, slot: true);
 
     internal DirectoryIndex PrepareFork(GenerationId id, string destination, CancellationToken ct, out ForkBaseline? tracking,
         Action<DirectoryIndex>? admit = null)
@@ -70,7 +72,7 @@ public sealed partial class SnapshotStore
     }
 
     private Workspace Connect(string directory, string? branch, bool fork, CancellationToken ct, GenerationId? generation = null,
-        bool nonBlocking = false)
+        bool nonBlocking = false, bool slot = false)
     {
         using var access = Enter(ct);
         string root = CheckRoot(directory);
@@ -106,8 +108,16 @@ public sealed partial class SnapshotStore
                     snapshot = TryForkBtrfs(root, basis, target, ct, out bool verifyFallback);
                     if (snapshot == null)
                     {
-                        Native.NewDirectory(root);
-                        created = true;
+                        // A filtered or delta generation cannot be snapshotted wholesale. Give the
+                        // projection its own UUID anyway, then copy just the manifest entries.
+                        if (slot && OperatingSystem.IsLinux() && Options.UseTreeSnapshots &&
+                            Options.CloneOptions.Mode != CloneMode.PhysicalCopy && Btrfs.TryInspect(Root, out var volume) &&
+                            Btrfs.TryCreate(root, out var subvolume, volume)) snapshot = subvolume;
+                        else
+                        {
+                            Native.NewDirectory(root);
+                            created = true;
+                        }
                         tracking = ForkBaseline.Begin(root, basis, target, Options);
                         Apply(root, new(), target, ct, tracking: tracking, readAhead: Options.ForkReadAheadBytes, initializing: true);
                         if (verifyFallback) VerifyBtrfsFork(root, target, ct);
@@ -424,6 +434,7 @@ public sealed partial class Workspace : IDisposable, IAsyncDisposable
     {
         CheckOpen(ct);
         EnsureIndex();
+        if (slot) CheckSlotTopology(ct);
         var old = index!;
         index = null; // Do not retain mutations of an unpublished index after cancellation or failure.
         var result = Store.Capture(Root, revision!, old, ct, mergedParent, metadata, slot);

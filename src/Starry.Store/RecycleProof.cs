@@ -42,9 +42,25 @@ public sealed partial class Workspace
 {
     private bool slot;
 
+    // Do not scan, clean or reuse a projection through a new mount or nested subvolume.
+    // This covers ignored output directories too, before a policy could prune them.
+    internal void CheckSlotTopology(CancellationToken ct)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        if (!Btrfs.TryInspect(Root, out var info))
+        {
+            if (binding.Identity != null) throw new IOException("Slot subvolume unavailable.");
+            return;
+        }
+        if (info.IsRoot ? info.Uuid != binding.Identity || info.ReadOnly || !Btrfs.IsFlatTree(Root, info, ct) :
+            binding.Identity != null || !Btrfs.IsFlatDirectory(Root, info, ct))
+            throw new IOException("Slot contains a foreign or inaccessible btrfs tree.");
+    }
+
     internal void VerifySlot(CancellationToken ct, RecycleProof? cached = null)
     {
         CheckOpen(ct);
+        CheckSlotTopology(ct);
         using var access = Store.Enter(ct);
         slot = true;
         if (cached != null && cached.Basis.Id == Current && cached.Basis.RootId == binding.Identity)

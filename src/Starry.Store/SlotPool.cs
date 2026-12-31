@@ -122,7 +122,7 @@ public sealed class SlotPool : IAsyncDisposable
                     if (Directory.Exists(path))
                     {
                         using var ws = OpenOwned(path, old);
-                        CheckLocks(path, default);
+                        CheckLocks(ws, default);
                         ws.Destroy();
                     }
                     else store.ForgetWorkspace(path);
@@ -203,7 +203,7 @@ public sealed class SlotPool : IAsyncDisposable
                     if (Directory.Exists(path))
                     {
                         ws = OpenOwned(path, old);
-                        CheckLocks(path, ct);
+                        CheckLocks(ws, ct);
                         if (!clean && old.Phase == SlotPhase.Idle && old.Key == key && old.Current == ws.Current &&
                             old.PolicyVersion == store.Options.PolicyVersion && !evidence.Invalid(old.Id))
                         {
@@ -226,7 +226,7 @@ public sealed class SlotPool : IAsyncDisposable
         var fresh = new SlotRecord(Guid.NewGuid().ToString("N"), key, target, affinity, SlotPhase.Switching, store.Options.PolicyVersion);
         Save(n, fresh);
         if (cached != null) store.JournalTracker?.Forget(cached.Index);
-        var workspace = store.Fork(target, DirectoryFor(fresh), ct);
+        var workspace = store.ForkSlot(target, DirectoryFor(fresh), ct);
         try
         {
             fresh = fresh with { Identity = workspace.InitialBinding.Identity };
@@ -321,9 +321,11 @@ public sealed class SlotPool : IAsyncDisposable
 
     // Probe all regular files, including ignored compiler outputs. An external lock
     // quarantines the entire projection, even if the next delta would leave it alone.
-    private static void CheckLocks(string path, CancellationToken ct)
+    private static void CheckLocks(Workspace workspace, CancellationToken ct)
     {
-        Trees.NoLinks(path);
+        workspace.CheckOpen(ct);
+        workspace.CheckSlotTopology(ct);
+        var path = workspace.Root;
         var stack = new Stack<string>();
         stack.Push(path);
         while (stack.TryPop(out var dir))
@@ -343,7 +345,7 @@ public sealed class SlotPool : IAsyncDisposable
             if (broken) return; // Leave the durable switching marker for the next borrower.
             try
             {
-                CheckLocks(workspace.Root, default);
+                CheckLocks(workspace, default);
                 workspace.Checkpoint();
                 workspace.VerifySlot(default);
                 record = record with { Current = workspace.Current, Phase = SlotPhase.Idle };

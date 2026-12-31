@@ -120,6 +120,88 @@ internal static class BtrfsStoreChecks
         }
     }
 
+    public static async Task Slots(string root)
+    {
+        if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
+        foreach (bool filtered in new[] { false, true })
+        {
+            string home = Path.Combine(root, filtered ? "filtered" : "snapshot");
+            string source = Directory.CreateDirectory(Path.Combine(home, "source")).FullName;
+            File.WriteAllText(Path.Combine(source, "edit"), "base");
+            File.WriteAllText(Path.Combine(source, "delete"), "removed");
+            File.WriteAllText(Path.Combine(source, "rename"), "moved");
+            File.WriteAllText(Path.Combine(source, "stable"), "stable");
+            var options = new StoreOptions
+            {
+                UseTreeSnapshots = true, TrustMetadataOnRescan = true,
+                Policy = filtered ? path => path == "obj" ? EntryPolicy.Derived : EntryPolicy.Track : null
+            };
+            var store = SnapshotStore.Open(Path.Combine(home, "db"), options);
+            var a = store.Initialize("main", source);
+            var poolRoot = Path.Combine(home, "pool");
+            var key = new SlotKey("build", "deps");
+            var owned = new List<string>();
+            try
+            {
+                GenerationId b;
+                BtrfsInfo slot;
+                DateTime stable;
+                await using (var pool = new SlotPool(store, poolRoot, 1))
+                await using (var first = await pool.BorrowAsync(a, key, DerivedPolicy.Trust))
+                {
+                    var path = first.Root;
+                    owned.Add(path);
+                    Check(Btrfs.TryProbe(path, out slot) && slot.IsRoot && !slot.ReadOnly && slot.Uuid != Guid.Empty &&
+                        slot.ParentUuid == (filtered ? Guid.Empty : store.ReadRevision(a).RootId), "real writable slot subvolume lineage");
+                    stable = File.GetLastWriteTimeUtc(Path.Combine(path, "stable"));
+                    var file = Path.Combine(path, "edit");
+                    var stamp = File.GetLastWriteTimeUtc(file);
+                    File.WriteAllText(file, "next");
+                    File.SetLastWriteTimeUtc(file, stamp);
+                    File.Delete(Path.Combine(path, "delete"));
+                    File.Move(Path.Combine(path, "rename"), Path.Combine(path, "moved"));
+                    if (filtered) File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(path, "obj")).FullName, "cache"), "cache");
+                    b = first.Capture();
+                    Check(b != a && first.LastCheckpoint is { ChangedPaths: 4, HashedFiles: 3, ReusedHashes: 0, Incremental: false } &&
+                        first.Capture() == b, "slot scan covers same-stamp edit, deletion and both sides of a rename");
+                    if (!filtered) Check(Btrfs.TryInspect(Path.Combine(store.Generation(b), "files"), out var frozen) &&
+                        frozen.IsRoot && frozen.ReadOnly && frozen.ParentUuid == slot.Uuid, "capture sealed a snapshot of the leased subvolume");
+                }
+                await using var reopened = new SlotPool(SnapshotStore.Open(store.Root, options), poolRoot, 1);
+                await using (var second = await reopened.BorrowAsync(a, key, DerivedPolicy.Trust))
+                {
+                    string path = second.Root;
+                    Check(!second.IsClean && Btrfs.IsSameRoot(path, slot) && File.ReadAllText(Path.Combine(path, "edit")) == "base" &&
+                        File.Exists(Path.Combine(path, "delete")) && File.Exists(Path.Combine(path, "rename")) && !File.Exists(Path.Combine(path, "moved")) &&
+                        (!filtered || File.Exists(Path.Combine(path, "obj", "cache"))), "reopen and reverse delta reuse the subvolume");
+                    second.Follow(b);
+                    Check(File.ReadAllText(Path.Combine(path, "edit")) == "next" && File.Exists(Path.Combine(path, "moved")) &&
+                        File.GetLastWriteTimeUtc(Path.Combine(path, "stable")) == stable && second.Capture() == b, "Follow preserves unchanged inputs");
+                    var nested = Path.Combine(path, "child");
+                    Check(Btrfs.TryCreate(nested, out var child), "slot nested fixture");
+                    try { Expect<IOException>(() => second.Capture()); }
+                    finally { Check(Btrfs.TryDestroy(nested, child) || Btrfs.TryClearAndRemove(nested, child), "slot nested cleanup"); }
+                }
+                await using var clean = await reopened.BorrowAsync(a, key, requireClean: true);
+                owned.Add(clean.Root);
+                Check(clean.IsClean && !Directory.Exists(owned[0]) && Btrfs.TryInspect(clean.Root, out var fresh) && fresh.IsRoot &&
+                    fresh.Uuid != slot.Uuid && !Directory.Exists(Path.Combine(clean.Root, "obj")), "clean checkout replaces the old subvolume");
+            }
+            finally
+            {
+                foreach (var path in owned.Where(Directory.Exists))
+                {
+                    using var workspace = store.OpenWorkspace(path);
+                    workspace.Destroy();
+                }
+                store.DeleteBranch("main", a);
+                store.CollectGarbage(new() { KeepClosedWorkspaces = false });
+                Check((await store.DrainReclaimsAsync()).Count == 0, "slot reclaim drain");
+            }
+        }
+        Console.WriteLine("PASS btrfs SlotPool snapshot and policy-filtered subvolumes, scan, delta, restart and clean replacement");
+    }
+
     private static void NativeChecks(string root, StoreOptions options, SnapshotStore store, Workspace work, GenerationId tip)
     {
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();

@@ -64,6 +64,7 @@ try
     await SlotChecks.Run(Path.Combine(root, "slots"), native: args is ["--refs", _]);
     if (btrfs)
     {
+        await BtrfsStoreChecks.Slots(Path.Combine(root, "btrfs-slots"));
         CrossLineageChecks.Run(Path.Combine(root, "btrfs-cross-lineage"));
         return;
     }
