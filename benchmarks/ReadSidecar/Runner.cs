@@ -90,19 +90,19 @@ static class Runner
 
         var coldCombos = new List<(string Op, string Mode)>
         {
-            ("head", "v3"),
-            ("lookup", "v3"), ("lookup", "sidecar"),
-            ("lookup_new", "v3"), ("lookup_new", "sidecar"),
-            ("lookup_walk", "v3"), ("lookup_walk", "sidecar"), ("lookup_walk", "sidecar_walk"),
-            ("list", "v3"), ("list", "sidecar"),
-            ("full", "v3"), ("full", "sidecar")
+            ("head", "v4"),
+            ("lookup", "v4"), ("lookup", "sidecar"),
+            ("lookup_new", "v4"), ("lookup_new", "sidecar"),
+            ("lookup_walk", "v4"), ("lookup_walk", "sidecar"), ("lookup_walk", "sidecar_walk"),
+            ("list", "v4"), ("list", "sidecar"),
+            ("full", "v4"), ("full", "sidecar")
         };
         var warmCombos = new List<(string Op, string Mode)>
         {
-            ("lookup", "v3"), ("lookup", "sidecar"),
-            ("lookup_walk", "v3"), ("lookup_walk", "sidecar_walk"),
-            ("list", "v3"), ("list", "sidecar"),
-            ("full", "v3"), ("full", "sidecar")
+            ("lookup", "v4"), ("lookup", "sidecar"),
+            ("lookup_walk", "v4"), ("lookup_walk", "sidecar_walk"),
+            ("list", "v4"), ("list", "sidecar"),
+            ("full", "v4"), ("full", "sidecar")
         };
         var reports = new List<Measurement>();
         var raw = new List<string>();
@@ -135,23 +135,23 @@ static class Runner
         var diag = new List<object?[]>();
         foreach (string op in new[] { "lookup", "full" })
         {
-            string stdout = Util.Child("worker", op, "v3", db, sidecarDir, expectedDir, "--timings", "--once");
+            string stdout = Util.Child("worker", op, "v4", db, sidecarDir, expectedDir, "--timings", "--once");
             var report = Util.Parse<WorkerReport>(stdout);
             var timings = report.Timings ?? new Dictionary<string, double>();
-            diag.Add([op, "v3", report.Ms, Phase(timings, "LoadIndex"), Phase(timings, "ValidateReadIndex")]);
+            diag.Add([op, "v4", report.Ms, Phase(timings, "LoadIndex"), Phase(timings, "ValidateReadIndex")]);
         }
         Util.WriteCsv(Path.Combine(outDir, "diag.csv"), ["op", "mode", "wall_ms", "load_index_ms", "validate_read_index_ms"], diag);
 
         var amortization = Amortization(reports, build);
         Util.WriteCsv(Path.Combine(outDir, "amortization.csv"),
-            ["series", "op", "target", "v3_median_ms", "sidecar_median_ms", "saving_ms", "build_ms", "break_even_reads",
+            ["series", "op", "target", "v4_median_ms", "sidecar_median_ms", "saving_ms", "build_ms", "break_even_reads",
              "marginal_ms", "marginal_break_even_reads", "sidecar_bytes", "chain_bytes", "space_ratio",
-             "v3_repeat_median_ms", "sidecar_repeat_median_ms", "sidecar_cached_repeat_median_ms"], amortization);
+             "v4_repeat_median_ms", "sidecar_repeat_median_ms", "sidecar_cached_repeat_median_ms"], amortization);
         foreach (var row in amortization) Console.WriteLine(JsonSerializer.Serialize(row));
 
         var verify = Verify.All(sandbox);
-        Util.WriteCsv(Path.Combine(outDir, "verify.csv"), ["check", "status", "rejected", "v3_result", "rebuilt", "notes"],
-            verify.Select(row => (object?[])[row.Check, row.Status, row.Rejected, row.V3Result, row.Rebuilt, row.Notes]));
+        Util.WriteCsv(Path.Combine(outDir, "verify.csv"), ["check", "status", "rejected", "v4_result", "rebuilt", "notes"],
+            verify.Select(row => (object?[])[row.Check, row.Status, row.Rejected, row.V4Result, row.Rebuilt, row.Notes]));
         foreach (var row in verify) Console.WriteLine(JsonSerializer.Serialize(row));
 
         Log(new Dictionary<string, object?> { ["tables"] = new[] { "build.csv", "cold.csv", "diag.csv", "amortization.csv", "verify.csv", "raw.jsonl" } });
@@ -183,34 +183,34 @@ static class Runner
 
     private static List<object?[]> Amortization(List<Measurement> reports, BuildReport build)
     {
-        var pairs = new (string Series, string Op, string Label, string V3Mode, string SidecarMode)[]
+        var pairs = new (string Series, string Op, string Label, string V4Mode, string SidecarMode)[]
         {
-            ("cold", "lookup", "lookup", "v3", "sidecar"),
-            ("cold", "lookup_new", "lookup_new", "v3", "sidecar"),
-            ("cold", "lookup_walk", "lookup_walk", "v3", "sidecar_walk"),
-            ("cold", "list", "list", "v3", "sidecar"),
-            ("cold", "full", "full", "v3", "sidecar"),
-            ("warm", "lookup", "lookup", "v3", "sidecar"),
-            ("warm", "lookup_walk", "lookup_walk", "v3", "sidecar_walk"),
-            ("warm", "list", "list", "v3", "sidecar"),
-            ("warm", "full", "full", "v3", "sidecar")
+            ("cold", "lookup", "lookup", "v4", "sidecar"),
+            ("cold", "lookup_new", "lookup_new", "v4", "sidecar"),
+            ("cold", "lookup_walk", "lookup_walk", "v4", "sidecar_walk"),
+            ("cold", "list", "list", "v4", "sidecar"),
+            ("cold", "full", "full", "v4", "sidecar"),
+            ("warm", "lookup", "lookup", "v4", "sidecar"),
+            ("warm", "lookup_walk", "lookup_walk", "v4", "sidecar_walk"),
+            ("warm", "list", "list", "v4", "sidecar"),
+            ("warm", "full", "full", "v4", "sidecar")
         };
         var rows = new List<object?[]>();
-        foreach (var (series, op, label, v3Mode, sidecarMode) in pairs)
+        foreach (var (series, op, label, v4Mode, sidecarMode) in pairs)
         {
-            var v3 = reports.Where(r => r.Series == series && r.Report.Op == op && r.Report.Mode == v3Mode).Select(r => r.Report).ToArray();
+            var v4 = reports.Where(r => r.Series == series && r.Report.Op == op && r.Report.Mode == v4Mode).Select(r => r.Report).ToArray();
             var sidecar = reports.Where(r => r.Series == series && r.Report.Op == op && r.Report.Mode == sidecarMode).Select(r => r.Report).ToArray();
-            double v3Median = Util.Median(v3.Select(r => r.Ms));
+            double v4Median = Util.Median(v4.Select(r => r.Ms));
             double sidecarMedian = Util.Median(sidecar.Select(r => r.Ms));
-            double saving = v3Median - sidecarMedian;
-            double cached = sidecar.Where(r => r.CachedRepeatMs is { Length: > 0 }).Select(r => Util.Median(r.CachedRepeatMs!)).DefaultIfEmpty(0).Average();
+            double saving = v4Median - sidecarMedian;
+            double cached = Util.Median(sidecar.Where(r => r.CachedRepeatMs is { Length: > 0 }).Select(r => Util.Median(r.CachedRepeatMs!)));
             rows.Add(
             [
-                series, label, v3[0].Target, v3Median, sidecarMedian, saving, build.BuildMs,
+                series, label, v4[0].Target, v4Median, sidecarMedian, saving, build.BuildMs,
                 saving > 0 ? Math.Ceiling(build.BuildMs / saving) : -1, build.MarginalMs,
                 saving > 0 ? Math.Ceiling(build.MarginalMs / saving) : -1, build.SidecarBytes, build.ChainBytes,
                 build.SidecarBytes / (double)build.ChainBytes,
-                Util.Median(v3.Select(r => Util.Median(r.RepeatMs))),
+                Util.Median(v4.Select(r => Util.Median(r.RepeatMs))),
                 Util.Median(sidecar.Select(r => Util.Median(r.RepeatMs))),
                 cached
             ]);

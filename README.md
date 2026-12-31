@@ -1,6 +1,6 @@
 # Starry
 
-**Real, versioned project workspaces for `.NET 11` — cross-platform copy-on-write directory cloning and Store v3 snapshots, without virtual drives, FUSE/NFS/ProjFS layers, or a required background service.**
+**Real, versioned project workspaces for `.NET 11` — cross-platform copy-on-write directory cloning and Store v4 snapshots, without virtual drives, FUSE/NFS/ProjFS layers, or a required background service.**
 
 Starry 0.3.0 is the renamed continuation of FuFuReFS 0.2.0. It gives AI coding agents, parallel test runners and build pipelines isolated, ordinary folders on disk, then adds local branches, snapshots, merges and safe recycling through **Starry.Store**. Cloning uses each filesystem's native copy-on-write path when available and falls back to safe copying otherwise; ReFS is one Windows backend, not the product boundary.
 
@@ -29,8 +29,8 @@ Your app / build runner / AI agent
 | Assembly | Use it for | Platforms |
 | --- | --- | --- |
 | **`Starry`** | Cloning and syncing directory trees, explicit cold batch reads, offline Windows ACL/ADS audit, fast tree deletion, `ContentStore`. | Windows (ReFS CoW; NTFS fallback), Linux (btrfs/XFS reflink; ext4 fallback), macOS (APFS) |
-| **`Starry.Store`** | Store v3 branches, checkpoints, three-way merges, logical workspaces, compact drafts, history/blame, reuse pools, local backups. | Cross-platform (`.NET 11`), depends only on `Starry` |
-| **`Starry.Client` + `Starry.Daemon`** (optional) | Keeping one store hot across short-lived Windows processes over a local named pipe, with warm leases, background reclaim drain and signed restart reuse. | Windows only; the libraries work without it |
+| **`Starry.Store`** | Store v4 branches, checkpoints, three-way merges, logical workspaces, compact drafts, history/blame, execution slots, local backups. | Cross-platform (`.NET 11`), depends only on `Starry` |
+| **`Starry.Client` + `Starry.Daemon`** (optional) | Sharing an open store across short-lived Windows clients using a named pipe, workspace leases and deferred cleanup. | Windows only; the libraries work without it |
 
 All four production projects target `net11.0` and set `<IsAotCompatible>true</IsAotCompatible>`.
 
@@ -46,7 +46,7 @@ git clone https://github.com/iron-water/Starry.git
 # Core cloning, sync, batch reads and offline audit:
 dotnet add MyApp/MyApp.csproj reference Starry/src/Starry/Starry.csproj
 
-# Store v3 branches, snapshots, logical editing and merges:
+# Store v4 branches, snapshots, logical editing and merges:
 dotnet add MyApp/MyApp.csproj reference Starry/src/Starry.Store/Starry.Store.csproj
 
 # Optional Windows daemon client:
@@ -112,17 +112,21 @@ string folder = session.GetExecutionRoot(@"R:\exec-42");
 
 ---
 
-## Store v3: one binary manifest, clear digest rules
+## Store v4 snapshots and content identity
 
-`Starry.Store` writes the v3 format (`Starry.Store/3/{Windows|Unix}`). Each generation has one authenticated binary `manifest.bin` with an `FFPG\x03` root header, `FFPL\x03` leaf pages, `FFPD\x03` directory hashes and the authenticated root; a forked generation may add an `FFPI\x03` identity overlay while sharing unchanged leaf pages. There is no JSON+Brotli generation manifest or sidecar page-index file, and the storage ancestor chain is re-verified on load.
+`SnapshotStore.Open` expects `Starry.Store/4/{Windows|Unix}`. It rejects older and unknown stores before recovery and leaves their contents intact. Initialize a new empty store from a clean working tree. Each generation has one authenticated binary `manifest.bin` with an `FFPG\x04` root header, `FFPL\x04` leaf pages and `FFPD\x04` directory hashes. A fork can share untouched leaf pages through an `FFPI\x04` identity overlay.
+
+`GetStateId` reads the generation's content digest. It includes paths, entry kinds, file digests, symlink targets and executable bits. Generated output marked `EntryPolicy.Derived` stays local. A timestamp-only edit keeps the same generation. Restoring an existing workspace leaves unchanged files alone and gives changed files a fresh, monotonically increasing write time.
 
 - **Digest rule**: `TreeEntry.Sha256` is flat SHA-256 for files below 1 MiB. Files of 1 MiB or more use a length-bound SHA-256 Merkle root over fixed 1 MiB leaf blocks. `SnapshotStore.ContentDigest(data)` and `ContentDigest(fileStream)` compute the same value for a complete payload.
 - **External flat SHA-256**: receipts describing external bytes keep whole-file SHA-256: `UnifiedPatchFileChange.OldSha256` / `NewSha256`, `MergeSessionResolution.Sha256` for explicit-content resolutions, `BackupFile.Sha256` from `PlanBackup()`, and `ChunkReceipt.Sha256` used by `LocalBackup`.
-- **Breaking identifier change**: FuFuReFS 0.2.0 stores used `FuFuReFS.Store/3/...`; Starry 0.3.0 uses `Starry.Store/3/...` (companion formats also use `Starry.*`, for example `Starry.Compact/1`, `Starry.Chunks/1`, `Starry.Extents/1`, `Starry.SmallPack/1` and `Starry.LocalBackup/1`; `ContentStore` uses `Starry/1/SHA256`). There is no compatibility layer: `SnapshotStore.Open` throws `InvalidDataException` for a FuFuReFS, old or unknown store and leaves the directory untouched. To migrate, create a new empty Starry store directory, import a clean working tree with `Initialize`, verify, then switch over and retire the old directory. Same-volume ReFS block cloning still shares unchanged files during import.
+- `TryUpdateRef` atomically checks the expected generation before moving a reference. A null expectation requires an absent name. A null target deletes the reference. A competing update returns `false`.
 
 ```csharp
-var store = SnapshotStore.Open(@"R:\history-v3"); // empty directory -> Starry.Store/3/...
-store.Initialize("main", @"R:\baseline");         // fresh import; old FuFuReFS store is untouched
+var store = SnapshotStore.Open(@"R:\history-v4");
+var first = store.Initialize("main", @"R:\baseline");
+var state = store.GetStateId(first);
+var created = store.TryUpdateRef(new RefName("scope/test"), null, first);
 ```
 
 ---
@@ -162,31 +166,30 @@ The libraries never require a service. When short-lived processes share one stor
 Start from the repository root (the solution builds all four production projects):
 
 ```powershell
-dotnet run --project src/Starry.Daemon -c Release -- --store R:\history-v3 --pipe starry-main --branch main
+dotnet run --project src/Starry.Daemon -c Release -- --store R:\history-v4 --pipe starry-main --branch main
 ```
 
-The daemon pre-allocates its keep-alive pipe instances and prints `READY` once the store is open. `--store` and `--pipe` are required; `--branch` defaults to `main`, `--capacity` to `1` (1–16 idle pool entries), `--max-pending` to `16` and `--max-bytes` to `8589934592`. It runs only on Windows, requires a local fixed-drive v3 store, and allows one daemon per store (`locks/daemon.lock`).
+The daemon prints `READY` after opening an initialized Store v4 on a local fixed drive. Specify `--store` and `--pipe`. The default branch is `main`. The `--capacity` option limits active leases to 1–16 and defaults to 16. Pending cleanup defaults to 16 items (`--max-pending`) and 8589934592 bytes (`--max-bytes`). A lock in `locks/daemon.lock` permits one daemon per store.
 
 ```csharp
 using Starry.Client;
 
 using var client = new DaemonClient("starry-main", timeoutMs: 2000,
-    fallbackStore: @"R:\history-v3", branch: "main");
+    fallbackStore: @"R:\history-v4", branch: "main");
 var lease = client.Fork();
 File.WriteAllText(Path.Combine(lease.Root, "notes.txt"), "done\n");
 var checkpoint = client.Checkpoint(lease.Id);
-client.Return(lease.Id);      // return the workspace to the warm pool
+client.Return(lease.Id);      // destroy this workspace and close the lease
 Console.WriteLine(client.Status());
 client.Shutdown();            // graceful stop; refuses while leases are active
 ```
 
-- **Permissions**: all pipe instances use `PIPE_REJECT_REMOTE_CLIENTS`; the first uses `FILE_FLAG_FIRST_PIPE_INSTANCE`, and the DACL grants access only to the current logon SID. Both sides verify the peer process token (user, logon SID, integrity level, session, elevation type and filtered-token state; AppContainer and restricted tokens are refused). The daemon pins its store and private `<store>.daemon` directories, rejects reparse points and foreign-format stores, and keeps managed workspaces under `<store>.daemon/work/<guid>` and pools under `<store>.daemon/pools/`.
-- **Fallback**: if the first connection fails and `fallbackStore` was supplied, `DaemonClient` runs the same operations in-process against the store; once a request is sent it never switches transports or retries a mutation. If a restart proof cannot be verified, unproven pool entries are reclaimed and the daemon serves cold forks instead. `StoreOptions.UseJournalNames` is on by default and caches an unprivileged fallback on access denied.
-- **Signing**: a graceful stop seals idle pool entries into a restart record signed with HMAC-SHA256 using a fresh one-use 32-byte key. The key and state-file identity live only in a DPAPI-protected per-user profile (`%LOCALAPPDATA%\Starry\Daemon\pools`), and the ticket is consumed before any pool directory is touched. A crash or forced kill does not seal; mismatched or unproven entries are reclaimed on the next start.
-- **Stopping**: call `client.Shutdown()` with no active leases, or press `Ctrl+C` in the daemon console. `client.Shutdown()` refuses while leases are active; return, destroy or release them first.
+The local pipe rejects remote clients. The current logon SID controls access, and both peers verify the process token. The daemon pins its Store and `<store>.daemon` directories, rejects reparse points and creates leased workspaces in `<store>.daemon/work/<guid>`.
+
+If the initial connection fails, a client that supplied `fallbackStore` can run in-process. After sending a request, it stays on the same transport and never retries a mutation automatically. Call `client.Shutdown()` after releasing all leases or press `Ctrl+C` in the daemon console.
 
 - **Publication**: `Checkpoint(id)` is private. Check `Capabilities().SupportsCheckpointAndPublish`, stop writers and call `CheckpointAndPublish(id, expectedHead, requestId)` for a compare-and-swap on the bound branch. Conflicts keep the candidate private. For a lost reply use `QueryPublication` with the original client, lease, expected head and ID before releasing the lease. Reconcile an unknown outcome instead of blindly resubmitting.
-- **Scheduling**: serial by default, with background refill off. Try `--scheduler parallel --cold-slots 1 --pool-slots 2` separately from `--refill true`. `--capacity` limits idle entries; it cannot guarantee availability. `Return` may retire an unsafe or unadmitted tree; `Destroy` never parks it. Use `--diagnostics <new-file>` in a separate diagnostic run.
+- The daemon schedules work serially by default. Use `--scheduler parallel --cold-slots 1` for parallel dispatch. `Return` destroys the leased directory immediately. `Destroy` requests deferred removal and keeps the lease active if admission fails. Applications that need reusable execution directories can use `Starry.Store.SlotPool` directly.
 - **Batch reads**: `Trees.ReadFilesBatchAdaptive` uses manifest sizes and bounds outstanding bytes and handles. The existing `ReadFilesBatch` keeps its explicit settings. External tools still access their files directly.
 
 ---
@@ -229,7 +232,7 @@ CI lives in `.github/workflows/test.yml` (portable build, tests and `dotnet pack
 
 ## Status, roadmap and historical data
 
-- **Starry 0.3.0** breaks source and disk identity compatibility with FuFuReFS 0.2.0. Keep old data intact and initialize a new store from an exported tree. Store v3 retains fixed-size Merkle leaves.
+- **Starry 0.3.0** breaks source and disk identity compatibility with FuFuReFS 0.2.0. Keep old data intact and initialize a new store from an exported tree. Store v4 retains fixed-size Merkle leaves.
 - **Historical benchmark data is sealed**: benchmark records produced before the rename belong to FuFuReFS 0.2.0 (for example the 2026-12-29 paired runs). They are the baseline for the rename, not Starry 0.3.0 measurements, and must not be presented as new Starry performance.
 - [0.3.0 measurements and limitations](benchmarks/PerformanceMatrix/results/2026-12-30/): at 16 clients, parallel dispatch cut the mixed-workload 1 KiB first-read P95 from 7,056 ms to 4.76 ms, but per-wave median throughput fell from 1.67 to 1.39 clients/s with one cold slot. Serial scheduling stays the default. These are local results, not service guarantees. APFS directory cloning awaits validation on real macOS hardware.
 - In the 10k-file W2 loop, the median of three per-round medians for commits 2 through 20 was 25.03 ms (CLR) and 25.16 ms (NativeAOT). First commits took 170.88 and 163.52 ms respectively. Adaptive reading missed its synchronous baseline at 300k × 1 KiB and remains opt-in. [Recompute the results](benchmarks/PerformanceMatrix/results/2026-12-30/README.md).

@@ -1,6 +1,6 @@
 # Starry
 
-**面向 `.NET 11` 的真实版本化项目工作区 —— 跨平台写时复制目录克隆与 Store v3 快照，不依赖虚拟盘、FUSE/NFS/ProjFS 层或常驻服务。**
+**面向 `.NET 11` 的真实版本化项目工作区 —— 跨平台写时复制目录克隆与 Store v4 快照，不依赖虚拟盘、FUSE/NFS/ProjFS 层或常驻服务。**
 
 Starry 0.3.0 是 FuFuReFS 0.2.0 更名后的延续版本。它为 AI 编程助手、并行测试任务和构建流水线提供磁盘上相互隔离的普通文件夹，再通过 **Starry.Store** 提供本地分支、快照、合并与安全回收。克隆在支持写时复制的文件系统上使用原生路径，否则安全回退为物理复制；ReFS 只是 Windows 上的一个后端，不再代表整个产品。
 
@@ -29,8 +29,8 @@ Starry 0.3.0 是 FuFuReFS 0.2.0 更名后的延续版本。它为 AI 编程助�
 | 程序集 | 适合用来做什么 | 运行环境 |
 | --- | --- | --- |
 | **`Starry`** | 目录克隆与增量同步、显式冷批读、Windows ACL/ADS 只读离线审计、极速删树、`ContentStore`。 | Windows（ReFS CoW；NTFS 回退）、Linux（btrfs/XFS reflink；ext4 回退）、macOS（APFS） |
-| **`Starry.Store`** | Store v3 分支、检查点、三方合并、逻辑工作区、紧凑草稿、历史/Blame、复用池、本地备份。 | 跨平台（`.NET 11`），仅依赖 `Starry` |
-| **`Starry.Client` + `Starry.Daemon`**（可选） | 让多个短命 Windows 进程经本地命名管道共用一个热 Store，提供预热租约、后台回收排空与带签名的重启复用。 | 仅 Windows；上面的两个库无需它也能独立工作 |
+| **`Starry.Store`** | Store v4 分支、检查点、三方合并、逻辑工作区、紧凑草稿、历史/Blame、执行槽位、本地备份。 | 跨平台（`.NET 11`），仅依赖 `Starry` |
+| **`Starry.Client` + `Starry.Daemon`**（可选） | 多个短期 Windows 进程通过本地命名管道共享打开的 Store，支持工作区租约和延迟回收。 | 仅 Windows；上面的两个库无需它也能独立工作 |
 
 4 个生产项目均以 `net11.0` 为目标框架，并设置 `<IsAotCompatible>true</IsAotCompatible>`。
 
@@ -46,7 +46,7 @@ git clone https://github.com/iron-water/Starry.git
 # 仅核心克隆、同步、冷批读与离线审计：
 dotnet add MyApp/MyApp.csproj reference Starry/src/Starry/Starry.csproj
 
-# Store v3 分支、快照、逻辑编辑与合并：
+# Store v4 分支、快照、逻辑编辑与合并：
 dotnet add MyApp/MyApp.csproj reference Starry/src/Starry.Store/Starry.Store.csproj
 
 # 可选的 Windows 本地服务客户端：
@@ -112,17 +112,21 @@ string folder = session.GetExecutionRoot(@"R:\exec-42");
 
 ---
 
-## Store v3：单份二进制主清单与明确的摘要规则
+## Store v4 快照与内容身份
 
-`Starry.Store` 使用 v3 格式（`Starry.Store/3/{Windows|Unix}`）。每一代只有一份带认证的二进制 `manifest.bin`，包含 `FFPG\x03` 根头、`FFPL\x03` 叶页、`FFPD\x03` 目录哈希和经过认证的根；分叉代可附加 `FFPI\x03` 身份覆盖表，同时共享未改动的叶页。没有 JSON+Brotli 清单，也没有旁路页索引文件；加载时会复核存储祖先链。
+`SnapshotStore.Open` 要求 `Starry.Store/4/{Windows|Unix}`，会在恢复前拒绝旧版及未知格式，保留原目录内容。请在空目录中从干净的工作树初始化新库。每代仅有一份经过认证的二进制 `manifest.bin`，包含 `FFPG\x04` 根头、`FFPL\x04` 叶页和 `FFPD\x04` 目录哈希。分叉代可通过 `FFPI\x04` 身份覆盖表共享未改动的叶页。
+
+`GetStateId` 读取由路径、条目类型、文件摘要、链接目标和可执行位决定的状态标识。标为 `EntryPolicy.Derived` 的产物留在本地。仅修改时间不会产生新代。切换已有工作区时，内容未变的文件保持原样，变动的文件使用当前时间并保证修改时间单调递增。
 
 - **摘要规则**：小于 1 MiB 的文件，`TreeEntry.Sha256` 是平坦 SHA-256；达到 1 MiB 的文件使用按长度绑定的 SHA-256 Merkle 根，叶块固定为 1 MiB。`SnapshotStore.ContentDigest(data)` 与 `ContentDigest(fileStream)` 对完整内容计算同一个值。
 - **外部平坦 SHA-256**：描述外部字节的回执仍保留整文件平坦 SHA-256：`UnifiedPatchFileChange.OldSha256` / `NewSha256`、显式内容裁决的 `MergeSessionResolution.Sha256`、`PlanBackup()` 返回的 `BackupFile.Sha256`，以及 `LocalBackup` 底层 `ChunkReceipt.Sha256`。
-- **破坏性的标识变更**：FuFuReFS 0.2.0 的 Store 使用 `FuFuReFS.Store/3/...`；Starry 0.3.0 使用 `Starry.Store/3/...`（伴随格式也改为 `Starry.*`，例如 `Starry.Compact/1`、`Starry.Chunks/1`、`Starry.Extents/1`、`Starry.SmallPack/1`、`Starry.LocalBackup/1`；`ContentStore` 使用 `Starry/1/SHA256`）。不提供兼容层：`SnapshotStore.Open` 遇到 FuFuReFS、旧版或未知 Store 会抛出 `InvalidDataException`，且不修改旧目录。迁移时请新建一个空的 Starry Store 目录，用 `Initialize` 从干净工作树重新导入，校验后再切换并停用旧目录；同卷 ReFS 块克隆仍会共享未改文件。
+- `TryUpdateRef` 在同一把锁内检查预期代并推进引用。预期代传 `null` 表示仅允许新建，目标代传 `null` 表示删除，遇到并发更新则返回 `false`。
 
 ```csharp
-var store = SnapshotStore.Open(@"R:\history-v3"); // 空目录 -> Starry.Store/3/...
-store.Initialize("main", @"R:\baseline");         // 全新导入；旧 FuFuReFS Store 不会被改动
+var store = SnapshotStore.Open(@"R:\history-v4");
+var first = store.Initialize("main", @"R:\baseline");
+var state = store.GetStateId(first);
+var created = store.TryUpdateRef(new RefName("scope/test"), null, first);
 ```
 
 ---
@@ -162,31 +166,30 @@ store.VisitFilesBatch(store.Head("main"), (entry, bytes) =>
 在仓库根目录启动（解决方案会构建 4 个生产项目）：
 
 ```powershell
-dotnet run --project src/Starry.Daemon -c Release -- --store R:\history-v3 --pipe starry-main --branch main
+dotnet run --project src/Starry.Daemon -c Release -- --store R:\history-v4 --pipe starry-main --branch main
 ```
 
-服务会预占保活管道实例，并在 Store 打开后打印 `READY`。`--store` 与 `--pipe` 必填；`--branch` 默认 `main`，`--capacity` 默认 `1`（1–16 个空闲池条目），`--max-pending` 默认 `16`，`--max-bytes` 默认 `8589934592`。它仅在 Windows 运行，要求本地固定磁盘上的 v3 Store，并且每个 Store 只允许一个守护进程（`locks/daemon.lock`）。
+服务打开本地固定磁盘上已初始化的 Store v4 后会打印 `READY`。启动时指定 `--store` 和 `--pipe`。默认分支为 `main`。`--capacity` 限制活跃租约数，取值 1–16，默认为 16。待回收队列默认最多 16 项（`--max-pending`），最多 8589934592 字节（`--max-bytes`）。每个 Store 通过 `locks/daemon.lock` 限制为一个守护进程。
 
 ```csharp
 using Starry.Client;
 
 using var client = new DaemonClient("starry-main", timeoutMs: 2000,
-    fallbackStore: @"R:\history-v3", branch: "main");
+    fallbackStore: @"R:\history-v4", branch: "main");
 var lease = client.Fork();
 File.WriteAllText(Path.Combine(lease.Root, "notes.txt"), "done\n");
 var checkpoint = client.Checkpoint(lease.Id);
-client.Return(lease.Id);      // 归还到预热池
+client.Return(lease.Id);      // 销毁工作区并关闭租约
 Console.WriteLine(client.Status());
 client.Shutdown();            // 优雅关闭；仍有活跃租约时会拒绝
 ```
 
-- **权限**：所有管道实例都启用 `PIPE_REJECT_REMOTE_CLIENTS`，第一个实例使用 `FILE_FLAG_FIRST_PIPE_INSTANCE`；DACL 只向当前登录会话（logon SID）授权。两端都会核对对端进程令牌（用户、logon SID、完整性级别、会话、提升类型与 filtered-token 状态；拒绝 AppContainer 与受限令牌）。服务会钉住 Store 及私有 `<store>.daemon` 目录，拒绝重解析点与异种格式 Store；托管工作区只位于 `<store>.daemon/work/<guid>`，复用池位于 `<store>.daemon/pools/`。
-- **降级**：首次连接失败且提供了 `fallbackStore` 时，`DaemonClient` 会在进程内对同一 Store 执行同样的操作；一旦请求已发出，就不再切换传输或重试写操作。重启证明无法验证时，未经验证的池项会被回收，服务改用冷分叉。`StoreOptions.UseJournalNames` 默认开启，遇拒绝访问时缓存该卷并回退到非特权读取。
-- **签名**：优雅关闭时，空闲池项会写入一条重启记录，使用一次性的 32 字节随机密钥做 HMAC-SHA256 签名。密钥与状态文件身份只保存在当前用户 DPAPI 保护的本机配置中（`%LOCALAPPDATA%\Starry\Daemon\pools`），并在触碰任何池目录前先消费票据。崩溃或强杀不会封存；不匹配或未经验证的池项会在下次启动时回收。
-- **关闭**：没有活跃租约时调用 `client.Shutdown()`，或在服务控制台按 `Ctrl+C`。`client.Shutdown()` 在仍有租约时会拒绝，需要先归还、销毁或释放租约。
+命名管道拒绝远程客户端，仅允许当前登录会话的 SID 访问。两端都会校验对端进程令牌。服务会钉住 Store 和 `<store>.daemon` 目录，拒绝重解析点，在 `<store>.daemon/work/<guid>` 下创建租用的工作区。
+
+若首次连接失败且提供了 `fallbackStore`，客户端可在进程内执行。发出请求后，客户端会保持原有连接方式，不自动重试写操作。释放全部租约后可调用 `client.Shutdown()` 关闭服务，也可以在服务控制台按 `Ctrl+C`。
 
 - **发布**：`Checkpoint(id)` 只创建私有代。确认 `Capabilities().SupportsCheckpointAndPublish` 后，停止写入并调用 `CheckpointAndPublish(id, expectedHead, requestId)`。只对绑定分支做比较交换，冲突保留私有代。回复丢失时，在释放租约前用同一客户端、租约、预期头和请求 ID 调用 `QueryPublication`；结果未知则先核对分支和工作区，不要盲目重试。
-- **调度**：默认串行，不在后台补池。可独立指定 `--scheduler parallel --cold-slots 1 --pool-slots 2`，另用 `--refill true` 启用预算补池。`--capacity` 是空闲上限，不是就绪数。`Return` 在不能安全复用时可销毁工作区，`Destroy` 不会转为归还。`--diagnostics <新文件>` 只用于独立诊断轮。
+- 服务默认串行调度。可使用 `--scheduler parallel --cold-slots 1` 开启并行调度。`Return` 立即销毁租用的工作区。`Destroy` 请求延迟回收，入队失败时租约仍然有效。需要复用执行目录的应用可以直接使用 `Starry.Store.SlotPool`。
 - **批读**：`Trees.ReadFilesBatchAdaptive` 利用现有清单中的大小分布，限制在途句柄和字节。原 `ReadFilesBatch` 保留调用方指定的策略；外部工具的读写不会经过 Starry。
 
 ---
@@ -229,7 +232,7 @@ CI 配置位于 `.github/workflows/test.yml`（在 `windows-latest` 与 `ubuntu-
 
 ## 项目状态、路线图与历史数据
 
-- **从 FuFuReFS 0.2.0 升级**：Starry 0.3.0 与旧源码及磁盘标识不兼容。保留原库，用导出的文件树初始化新库。Store v3 的固定大小 Merkle 叶格式不变。
+- **从 FuFuReFS 0.2.0 升级**：Starry 0.3.0 与旧源码及磁盘标识不兼容。保留原库，用导出的文件树初始化新库。Store v4 的固定大小 Merkle 叶格式不变。
 - **历史基准数据已封存**：更名前产生的基准记录属于 FuFuReFS 0.2.0（例如 2026-12-29 的配对测试）。它们是更名的基线，不是 Starry 0.3.0 的测量结果，不能作为 Starry 的新性能对外宣称。
 - [0.3.0 实测和局限](benchmarks/PerformanceMatrix/results/2026-12-30/)：16 路混合负载下，一个冷建槽的并行调度将 1 KiB 首读 P95 从 7,056 ms 降至 4.76 ms，但每波吞吐中位数由 1.67 降至 1.39 客户端/秒，默认仍串行。这是本机实测，不是服务承诺。APFS 目录克隆按计划等 macOS 真机验证。
 - 10k 文件 W2 循环中，第 2–20 次直接发布的三轮中位为 CLR 25.03 ms、NativeAOT 25.16 ms。首次分别为 170.88 和 163.52 ms。30 万 × 1 KiB 的批读策略没有达到同步基线，因此由调用方显式选择。[复算和限制](benchmarks/PerformanceMatrix/results/2026-12-30/README.md)

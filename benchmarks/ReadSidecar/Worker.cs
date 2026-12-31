@@ -76,26 +76,31 @@ static class Worker
         bool timings = args.Contains("--timings");
         bool warm = args.Contains("--warm");
         bool once = args.Contains("--once");
-        if (mode is not ("v3" or "sidecar" or "sidecar_walk")) throw new ArgumentException("Unknown mode: " + mode);
+        if (mode is not ("v4" or "sidecar" or "sidecar_walk")) throw new ArgumentException("Unknown mode: " + mode);
         var plan = JsonSerializer.Deserialize<Plan>(File.ReadAllText(Path.Combine(expectedDir, "plan.json")))!;
         var expected = StoreSidecar.ParseRows(File.ReadAllBytes(Path.Combine(expectedDir, "expected.jsonl")));
         var store = SnapshotStore.Open(storeRoot, new StoreOptions { CollectTimings = timings });
         if (store.Options.PolicyVersion != "1") throw new InvalidDataException("Expected the default policy version.");
-        // Warm the same operation on both sides. The timed call still opens a fresh sidecar.
-        if (warm) Verify(op, mode, Execute(op, mode, store, storeRoot, sidecarDir, plan, null), plan, expected);
+        OpResult Measure(SidecarIndex? index = null)
+        {
+            var result = Execute(op, mode, store, storeRoot, sidecarDir, plan, index);
+            Verify(op, mode, result, plan, expected);
+            return result;
+        }
 
-        var cold = Execute(op, mode, store, storeRoot, sidecarDir, plan, null);
-        Verify(op, mode, cold, plan, expected);
+        // Verify every sample outside its timed region, including warm-up and cached repeats.
+        if (warm) Measure();
+        var cold = Measure();
         int repeats = once ? 0 : op == "full" ? 3 : 5;
         var repeat = new List<double>();
-        for (int i = 0; i < repeats; i++) repeat.Add(Execute(op, mode, store, storeRoot, sidecarDir, plan, null).Ms);
+        for (int i = 0; i < repeats; i++) repeat.Add(Measure().Ms);
         var cached = new List<double>();
-        if (mode != "v3")
+        if (mode != "v4" && repeats > 0)
         {
             using var index = OpenIndex(store, storeRoot, sidecarDir, plan);
             index.CachePages = true;
-            Execute(op, mode, store, storeRoot, sidecarDir, plan, index);
-            for (int i = 0; i < repeats; i++) cached.Add(Execute(op, mode, store, storeRoot, sidecarDir, plan, index).Ms);
+            Measure(index);
+            for (int i = 0; i < repeats; i++) cached.Add(Measure(index).Ms);
         }
         var report = new WorkerReport("worker", op, mode, TargetLabel(op, plan, cold), cold.Ms, cold.ContentBytes, cold.IndexBytes,
             cold.Pages, cold.Items, cold.RootHashMs, [.. repeat], cached.Count == 0 ? null : [.. cached], true, cold.Status,
@@ -135,7 +140,7 @@ static class Worker
             return new OpResult { Ms = timer.Elapsed.TotalMilliseconds, Items = 1, Value = id.Value };
         }
         var head = store.Head(plan.Branch);
-        if (mode == "v3")
+        if (mode == "v4")
         {
             if (op == "list")
             {
@@ -228,12 +233,12 @@ static class Worker
         }
         if (op == "full")
         {
-            if (mode == "v3")
+            if (mode == "v4")
             {
                 if (result.Items != expected.Length || result.RootHash != plan.RootHash)
-                    throw new InvalidDataException("v3 manifest count or root hash mismatch.");
+                    throw new InvalidDataException("v4 manifest count or root hash mismatch.");
                 for (int i = 0; i < expected.Length; i++)
-                    if (result.Entries![i] != expected[i].Entry) throw new InvalidDataException("v3 entry mismatch: " + expected[i].Entry.RelativePath);
+                    if (result.Entries![i] != expected[i].Entry) throw new InvalidDataException("v4 entry mismatch: " + expected[i].Entry.RelativePath);
             }
             else
             {
@@ -268,7 +273,7 @@ static class Worker
     }
 }
 
-/// <summary>Builds one sidecar in a fresh process so the v3 export is a true cold load.</summary>
+/// <summary>Builds one sidecar in a fresh process so the v4 export is a true cold load.</summary>
 static class BuilderRole
 {
     public static int Run(string[] args)
@@ -285,6 +290,7 @@ static class BuilderRole
         double exportMs = Split();
         string format = StoreSidecar.ReadStoreFormat(storeRoot);
         var build = SidecarBuilder.Build(sidecarDir, format, store.Options.PolicyVersion, generation, chain, rows);
+        timer.Restart();
         using var index = SidecarIndex.TryOpen(storeRoot, sidecarDir, generation, store.Options.PolicyVersion, out string status)
             ?? throw new InvalidDataException("Sidecar rejected after build: " + status);
         var scanned = index.Scan();
