@@ -31,19 +31,14 @@ public sealed partial class SnapshotStore
         if (observed != expectedHead) throw MergeSession.Stale(destination, expectedHead, observed);
         var incoming = Head(source);
         if (incoming != expectedSource) throw MergeSession.Stale(source, expectedSource, incoming);
-        EnsureAvailable(incoming);
-        EnsureAvailable(observed);
-        var right = ReadSnapshot(incoming, ct);
-        var left = observed == incoming ? right : ReadSnapshot(observed, ct);
-        if (left.PolicyVersion != Options.PolicyVersion || right.PolicyVersion != Options.PolicyVersion)
-            throw new InvalidOperationException("Path policy changed. Recapture the tree first.");
-        var baseline = incoming == observed || right.Parents.Contains(observed) ? observed :
-            left.Parents.Contains(incoming) ? incoming : MergeBase(observed, incoming, ct);
+        var left = MergeRoot(observed, ct);
+        var right = incoming == observed ? left : MergeRoot(incoming, ct);
+        var baseline = MergeBase(left, right, ct);
         bool shortcut = baseline == incoming || baseline == observed && rules.Count == 0;
-        if (shortcut && baseline != incoming && (right.FileCount > Options.MaxFiles || right.Bytes > Options.MaxLogicalBytes))
+        if (shortcut && baseline != incoming && (right.FileCount > Options.MaxFiles || right.LogicalBytes > Options.MaxLogicalBytes))
             throw new NotSupportedException("Merged tree exceeds configured store limits.");
         MergePlan Classify(MergeRules table) => shortcut ? new MergePlan([]) :
-            Plan(baseline, Load(baseline), LoadAvailable(observed), LoadAvailable(incoming), table, ct);
+            PlanDelta(baseline, left, right, table, ct).Plan;
         var plain = new MergeRules(rules.Rules) { MaxContentBytes = rules.MaxContentBytes, ContentMerger = _ => MergeOutput.Conflict };
         var plan = Classify(plain);
         if (resolutions.Count > 0)

@@ -42,14 +42,14 @@ public sealed partial class SnapshotStore
     }
 
     public Workspace Fork(string branch, string destination, CancellationToken ct = default) =>
-        reusePools.TryGetValue(branch, out var pool) ? pool.ForkReusable(destination, ct) : ForkDirect(branch, destination, ct);
-    internal Workspace ForkDirect(string branch, string destination, CancellationToken ct) =>
         Connect(destination, branch, true, ct);
     public Workspace Fork(GenerationId generation, string destination, CancellationToken ct = default) =>
         Connect(destination, null, true, ct, generation);
     public Workspace Attach(string branch, string directory, CancellationToken ct = default) =>
         Connect(directory, branch, false, ct);
     public Workspace OpenWorkspace(string directory) => Connect(directory, null, false, default);
+
+    internal Workspace OpenSlotWorkspace(string directory) => Connect(directory, null, false, default, nonBlocking: true);
 
     internal DirectoryIndex PrepareFork(GenerationId id, string destination, CancellationToken ct, out ForkBaseline? tracking,
         Action<DirectoryIndex>? admit = null)
@@ -69,22 +69,22 @@ public sealed partial class SnapshotStore
         catch { DeletePlainTree(path); throw; }
     }
 
-    internal Workspace AdoptPrepared(string branch, string destination, GenerationId expected, ForkBaseline? tracking, CancellationToken ct,
-        RecycleProof? recycled = null) => Connect(destination, branch, false, ct, expected, tracking, recycled);
-
-    private Workspace Connect(string directory, string? branch, bool fork, CancellationToken ct, GenerationId? prepared = null,
-        ForkBaseline? tracking = null, RecycleProof? recycled = null)
+    private Workspace Connect(string directory, string? branch, bool fork, CancellationToken ct, GenerationId? generation = null,
+        bool nonBlocking = false)
     {
         using var access = Enter(ct);
         string root = CheckRoot(directory);
         string state = WorkspaceFile(root, ".json");
-        var lease = AtomicFiles.Lock(WorkspaceFile(root, ".lease"), ct);
+        var leasePath = WorkspaceFile(root, ".lease");
+        var lease = nonBlocking ? new FileStream(leasePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)
+            : AtomicFiles.Lock(leasePath, ct);
         bool created = false;
         BtrfsInfo? snapshot = null;
         (Revision Revision, DirectoryIndex Index)? loaded = null;
         try
         {
             Binding binding;
+            ForkBaseline? tracking = null;
             if (branch == null && !fork)
             {
                 Trees.NoLinks(root);
@@ -97,7 +97,7 @@ public sealed partial class SnapshotStore
             {
                 if (File.Exists(state)) throw new IOException("Already attached. Use OpenWorkspace instead.");
                 if (!fork && !Directory.Exists(root)) throw new DirectoryNotFoundException(root);
-                var id = branch == null ? prepared!.Value : Head(branch);
+                var id = branch == null ? generation!.Value : Head(branch);
                 if (fork)
                 {
                     var (basis, target) = AcquireIndex(id, forFork: true, ct);
@@ -114,20 +114,15 @@ public sealed partial class SnapshotStore
                     }
                 }
                 Trees.NoLinks(root);
-                if (prepared != null && prepared != id) throw new IOException("Stale pool entry.");
-                binding = new(root, fork || prepared != null, id, id, Identity(root));
+                binding = new(root, fork, id, id, Identity(root));
                 if (snapshot is { } made && (binding.Identity != made.Uuid || !Btrfs.IsSameRoot(root, made)))
                     throw new IOException("Snapshot workspace replaced before binding.");
-                if (recycled != null) binding = BindRecycled(binding, recycled, ct);
-                else
-                {
-                    binding = FinishFork(binding, tracking, ct, out var bound);
-                    if (bound != null) loaded = (bound, tracking!.Index);
-                }
+                binding = FinishFork(binding, tracking, ct, out var bound);
+                if (bound != null) loaded = (bound, tracking!.Index);
                 ct.ThrowIfCancellationRequested();
                 WriteBinding(state, binding, overwrite: false);
             }
-            return new(this, binding, lease, loaded, recycled);
+            return new(this, binding, lease, loaded);
         }
         catch
         {
@@ -181,7 +176,7 @@ public sealed partial class SnapshotStore
         return false;
     }
 
-    // Each reservation persists an owner's rotation state. Share these reservations across deferred copy batches.
+    // Each reservation persists an owner's rotation state.
     internal Dictionary<string, string> ReserveCopies(IEnumerable<Item> files, uint cluster, CancellationToken ct)
     {
         var sources = new Dictionary<string, string>(Trees.PathComparer);
@@ -227,7 +222,7 @@ public sealed partial class SnapshotStore
                     throw new InvalidDataException("Corrupt generation file: " + item.Path);
             }
         }
-        // Live workspaces need preflight validation before any deletion. A failed private warm copy is discarded.
+        // Live workspaces need preflight validation before any deletion. A failed private slot copy is discarded.
         if (!privateCopy) foreach (var old in remove) VerifyLive(root, old, ct, meter);
         foreach (var old in remove.OrderByDescending(i => i.Path.Length))
         {
@@ -236,7 +231,10 @@ public sealed partial class SnapshotStore
             if (old.Entry.Kind == EntryKind.Directory && after.Items.GetValueOrDefault(old.Path)?.Entry.Kind == EntryKind.Directory &&
                 after.Items[old.Path].Path == old.Path) continue;
             VerifyLive(root, old, ct, meter);
-            if (old.Entry.Kind == EntryKind.Directory) Directory.Delete(full);
+            if (privateCopy && OperatingSystem.IsWindows() && old.Entry.FileId is Guid expected &&
+                old.Entry.Kind is EntryKind.File or EntryKind.Directory)
+                Native.DeleteVerified(full, expected, old.Entry.Kind == EntryKind.Directory);
+            else if (old.Entry.Kind == EntryKind.Directory) Directory.Delete(full);
             else Trees.DeleteSingleEntry(full, old.Entry.Kind is EntryKind.DirectoryLink or EntryKind.Junction);
         }
         foreach (var item in add.Where(i => i.Entry.Kind == EntryKind.Directory).OrderBy(i => i.Path.Length))
@@ -366,24 +364,16 @@ public sealed partial class Workspace : IDisposable, IAsyncDisposable
     private FileStream? lease;
     private DirectoryIndex? index;
     private Revision? revision;
-    private byte[]? checkpointDigest;
+    internal Binding InitialBinding => binding;
     internal object Gate { get; } = new();
     internal SnapshotStore Store { get; }
     public string Root => binding.Root;
     public GenerationId Base => binding.Base;
     public GenerationId Current => binding.Current;
-    internal Workspace(SnapshotStore store, Binding state, FileStream handle, (Revision Revision, DirectoryIndex Index)? loaded = null,
-        RecycleProof? recycled = null)
+    internal Workspace(SnapshotStore store, Binding state, FileStream handle, (Revision Revision, DirectoryIndex Index)? loaded = null)
     {
         (Store, binding, lease) = (store, state, handle);
-        if (recycled != null)
-        {
-            // The private directory and its already-bound index transfer together. No second decode,
-            // ordinal sort or ID remap. The normal durable seed is still available on reopen.
-            index = recycled.Index;
-            revision = recycled.Basis;
-        }
-        else if (loaded is { } cached)
+        if (loaded is { } cached)
         {
             index = cached.Index;
             revision = cached.Revision; // synchronous forks bind before writing the recovery record
@@ -409,14 +399,7 @@ public sealed partial class Workspace : IDisposable, IAsyncDisposable
     internal void CheckOpen(CancellationToken ct = default)
     {
         CheckIdentity();
-        if (fill != null)
-        {
-            binding = fill.Completion.WaitAsync(ct).GetAwaiter().GetResult();
-            fill.Release();
-            fill = null;
-            revision = ForkBaseline.Restore(binding, revision!, index!, Store.Options.PolicyVersion);
-            TrackJournal();
-        }
+        ct.ThrowIfCancellationRequested();
     }
     private void CheckIdentity()
     {
@@ -443,24 +426,13 @@ public sealed partial class Workspace : IDisposable, IAsyncDisposable
         EnsureIndex();
         var old = index!;
         index = null; // Do not retain mutations of an unpublished index after cancellation or failure.
-        if (recycleProof is { InheritsIdentities: true } proof && ReferenceEquals(old, proof.Index) &&
-            revision!.Id == proof.Basis.Id) old.PendingIds = null;
-        var result = Store.Capture(Root, revision!, old, ct, mergedParent, metadata);
+        var result = Store.Capture(Root, revision!, old, ct, mergedParent, metadata, slot);
         ct.ThrowIfCancellationRequested();
         if (OperatingSystem.IsLinux() && binding.Identity != null) CheckIdentity();
-        var from = revision!.Fork?.Cursor ?? revision.Cursor;
         if (result.Report.Id != Current) Advance(result.Report.Id);
-        if (result.SimpleWindow && recycleProof != null && ReferenceEquals(result.Index, recycleProof.Index))
-            recycleProof.NoteWindow(from, result.Revision.Fork?.Cursor ?? result.Revision.Cursor);
         index = result.Index;
         revision = result.Revision;
         TrackJournal();
-        if (recycleProof != null)
-        {
-            checkpointDigest = result.ManifestDigest;
-            fullRewrite = result.SimpleWindow && index.FileCount >= 256 && result.Report.ChangedPaths >= index.FileCount
-                ? result.Report.Id : null;
-        }
         return result;
     }
     /// <summary>Returns changes including snapshot-only entries without writing a generation or advancing the cursor.</summary>
@@ -508,9 +480,8 @@ public sealed partial class Workspace : IDisposable, IAsyncDisposable
         }
     }
     public RefreshReport RefreshFrom(GenerationId newer, CancellationToken ct = default) => Store.Refresh(this, newer, ct);
-    /// <summary>Synchronously retire this workspace. Only an explicitly reusable branch fork may
-    /// park its repaired tree in its private pool. Attached roots always stay with the caller.</summary>
-    public void Destroy(CancellationToken ct = default) => DestroyForReuse(ct);
+    /// <summary>Delete an owned fork or detach a caller-owned workspace.</summary>
+    public void Destroy(CancellationToken ct = default) => DestroyPermanently(ct);
 
     internal void DestroyPermanently(CancellationToken ct)
     {
@@ -518,7 +489,6 @@ public sealed partial class Workspace : IDisposable, IAsyncDisposable
         {
             CheckIdentity();
             ct.ThrowIfCancellationRequested();
-            fill?.CancelAndDrain();
             using var access = Store.Enter(ct);
             if (binding.Owned && !Store.DestroyBtrfsWorkspace(binding, revision, index, ct))
                 SnapshotStore.DeletePlainTree(Root, ct);
@@ -530,19 +500,14 @@ public sealed partial class Workspace : IDisposable, IAsyncDisposable
     {
         lock (Gate)
         {
-            fill?.Release();
-            fill = null;
-            recycleProof?.Index.ForgetLease();
-            recycleProof = null;
-            recyclePool = null;
             if (index != null) Store.JournalTracker?.Forget(index);
-            if (index != null && revision != null) Store.ReleaseIndex(revision, index);
+            if (!slot && index != null && revision != null) Store.ReleaseIndex(revision, index);
             lease?.Dispose(); lease = null; index = null; revision = null;
         }
     }
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        try { if (fill is { } pending) await pending.Completion.ConfigureAwait(false); }
-        finally { Dispose(); }
+        Dispose();
+        return default;
     }
 }

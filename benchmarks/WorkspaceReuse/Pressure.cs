@@ -2,12 +2,12 @@ using System.Diagnostics;
 using Starry;
 using Starry.Store;
 
-namespace WorkspaceReuse;
+namespace SlotBenchmarks;
 
 // Hold one workspace while unrelated exact forks churn on its volume. No volume settings are changed.
 internal static class Pressure
 {
-    internal static int Run(string[] args)
+    internal static async Task<int> Run(string[] args)
     {
         bool after = args.Length == 4 && args[3] == "after";
         if ((!after && args.Length != 3) || !Trees.Probe(args[0]).SupportsBlockCloning ||
@@ -28,8 +28,9 @@ internal static class Pressure
             }
             var store = SnapshotStore.Open(Path.Combine(root, "store"));
             var seed = store.Initialize("main", source);
-            using var pool = store.EnableWorkspaceReuse("main");
-            using var held = store.Fork("main", Path.Combine(root, "held"));
+            await using var pool = new SlotPool(store, Path.Combine(root, "slots"), 1);
+            var key = new SlotKey("pressure", "");
+            await using var held = await pool.BorrowAsync(seed, key);
             string file = Path.Combine(held.Root, "d0", "f0");
             var start = Trees.GetUsnCursor(root);
             var stamp = File.GetLastWriteTimeUtc(file);
@@ -49,7 +50,8 @@ internal static class Pressure
             double churn = after ? 0 : Churn();
             var end = Trees.GetUsnCursor(root);
             var timer = Stopwatch.StartNew();
-            var saved = held.Checkpoint();
+            held.Capture();
+            var saved = held.LastCheckpoint!;
             double commit = timer.Elapsed.TotalMilliseconds;
             if (saved.ChangedPaths != 1 || store.Manifest(saved.Id).RootHash != Trees.CaptureManifest(held.Root, true).RootHash)
                 throw new InvalidDataException("Missed a same-stamp edit");
@@ -60,15 +62,14 @@ internal static class Pressure
                 end = Trees.GetUsnCursor(root);
             }
             timer.Restart();
-            using var next = held.Refork();
+            await held.DisposeAsync();
+            await using var next = await pool.BorrowAsync(seed, key);
             double handoff = timer.Elapsed.TotalMilliseconds;
             if (next.Current != seed || Trees.CaptureManifest(next.Root, true).RootHash != store.Manifest(seed).RootHash)
                 throw new InvalidDataException("Private edit crossed the lease boundary");
-            pool.Dispose();
-            next.Destroy();
             Console.WriteLine("files,cycles,delta_bytes,churn_ms,checkpoint_ms,handoff_ms,incremental,records,hashed,reforked,fallback,verified");
             Console.WriteLine($"{files},{rounds},{end.NextUsn - start.NextUsn},{churn:F3},{commit:F3},{handoff:F3}," +
-                $"{saved.Incremental},{saved.JournalRecords},{saved.HashedFiles},{pool.Snapshot().Reforked},{saved.FallbackReason?.Replace(',', ';')},True");
+                $"{saved.Incremental},{saved.JournalRecords},{saved.HashedFiles},{(next.IsClean ? 0 : 1)},{saved.FallbackReason?.Replace(',', ';')},True");
             return 0;
         }
         finally { Trees.DeleteDirectory(root); }

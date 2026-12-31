@@ -561,16 +561,6 @@ internal static class Workspaces
         }
     }
 
-    public static string CloseLease(WarmLease lease)
-    {
-        string error = "";
-        try { lease.Workspace.Destroy(); }
-        catch (Exception exception) { error = "destroy " + exception.GetType().Name + ": " + exception.Message; }
-        try { lease.Dispose(); }
-        catch (Exception exception) { error = Append(error, "dispose " + exception.GetType().Name + ": " + exception.Message); }
-        return error;
-    }
-
     private static string Append(string current, string next) => current.Length == 0 ? next : current + "; " + next;
 }
 

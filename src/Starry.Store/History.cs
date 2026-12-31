@@ -30,7 +30,7 @@ public sealed partial class SnapshotStore
         }
     }
 
-    private void EnsureAvailable(GenerationId id)
+    internal void EnsureAvailable(GenerationId id)
     {
         if (File.Exists(ExpiredPath(id))) throw new InvalidOperationException($"Generation {id} has only metadata. Its data was reclaimed.");
     }
@@ -54,9 +54,14 @@ public sealed partial class SnapshotStore
         return MergeBase(ours, theirs, ct);
     }
 
+    private sealed class UnknownMergeBaseException(string message, Exception? cause = null)
+        : InvalidOperationException(message, cause);
+
     private GenerationId MergeBase(GenerationId ours, GenerationId theirs, CancellationToken ct)
     {
-        var nodes = new Dictionary<GenerationId, RevisionInfo>();
+        // Ancestry is authenticated by the root. Decoding updates here would scan every
+        // file at each compacted root, including the initial generation.
+        var nodes = new Dictionary<GenerationId, Revision>();
         HashSet<GenerationId> Ancestors(GenerationId tip)
         {
             var found = new HashSet<GenerationId>();
@@ -66,7 +71,12 @@ public sealed partial class SnapshotStore
             {
                 ct.ThrowIfCancellationRequested();
                 if (!found.Add(id)) continue;
-                if (!nodes.TryGetValue(id, out var info)) nodes.Add(id, info = Info(ReadRevision(id)));
+                if (!nodes.TryGetValue(id, out var info))
+                {
+                    try { nodes.Add(id, info = ReadLocalRoot(id).Header); }
+                    catch (IOException ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+                    { throw new UnknownMergeBaseException("Missing generation in merge history: " + id, ex); }
+                }
                 foreach (var parent in info.LogicalParents) todo.Push(parent);
             }
             return found;
@@ -78,15 +88,15 @@ public sealed partial class SnapshotStore
         if (right.Contains(ours)) return ours;
         left.IntersectWith(right);
         if (nodes.Values.Any(n => n.HistoryTruncated && !left.Contains(n.Id)))
-            throw new InvalidOperationException("Merge base is unknown because history was truncated.");
+            throw new UnknownMergeBaseException("Merge base is unknown because history was truncated.");
         // Every parent of a common node is itself common. Discard only those dominated candidates.
         var best = new HashSet<GenerationId>(left);
         foreach (var common in left) best.ExceptWith(nodes[common].LogicalParents);
         return best.Count switch
         {
             1 => best.First(),
-            0 => throw new InvalidOperationException("No common ancestor in the version graph."),
-            _ => throw new InvalidOperationException("Multiple best merge bases. Select an explicit baseline.")
+            0 => throw new UnknownMergeBaseException("No common ancestor in the version graph."),
+            _ => throw new UnknownMergeBaseException("Multiple best merge bases.")
         };
     }
 }

@@ -4,9 +4,8 @@ using Starry.Store;
 
 namespace Starry.Client;
 
-public sealed record DaemonLease(string Id, string Root, bool Warm);
-public sealed record DaemonStatus(int Active, int Ready, long Adopted, long Recycled, int Restored,
-    int PendingReclaims, bool IsLocal, int DrainErrors, long ColdRents, long Evicted,
+public sealed record DaemonLease(string Id, string Root);
+public sealed record DaemonStatus(int Active, int PendingReclaims, bool IsLocal, int DrainErrors,
     JournalTrackingStatistics Journal);
 
 internal enum Verb : byte
@@ -15,11 +14,10 @@ internal enum Verb : byte
     Capabilities, CheckpointAndPublish
 }
 
-// One verified request at a time per persistent connection. V2 keeps its envelope and existing
-// verb numbers. Negotiate optional verbs explicitly; never reinterpret an older mutation.
+// Version 3 removes branch-pool statistics from lease and status frames.
 internal static class Protocol
 {
-    internal const byte Version = 2;
+    internal const byte Version = 3;
     internal sealed class RequestException(string message) : IOException(message);
     internal const int MaxReply = 128 << 20;
     private const int MaxOperand = 16 << 10, MaxBatch = 256;
@@ -184,14 +182,13 @@ internal static class Protocol
         switch (response)
         {
             case DaemonStatus s:
-                w.Write(s.Active); w.Write(s.Ready); w.Write(s.Adopted); w.Write(s.Recycled); w.Write(s.Restored);
-                w.Write(s.PendingReclaims); w.Write(s.IsLocal); w.Write(s.DrainErrors); w.Write(s.ColdRents); w.Write(s.Evicted);
+                w.Write(s.Active); w.Write(s.PendingReclaims); w.Write(s.IsLocal); w.Write(s.DrainErrors);
                 var j = s.Journal;
                 w.Write(j.Polls); w.Write(j.ActiveWindows); w.Write(j.IdleWindows); w.Write(j.ReplayedRecords);
                 w.Write(j.Invalidations); w.Write(j.TrackedRoots); w.Write(j.BufferedRecords); w.Write(j.HasNames); w.Write(j.IdleViolations);
                 break;
             case DaemonLease lease:
-                w.Write(lease.Id); w.Write(lease.Root); w.Write(lease.Warm);
+                w.Write(lease.Id); w.Write(lease.Root);
                 break;
             case Checkpoint c: WriteCheckpoint(w, c); break;
             case DaemonCapabilities peer:
@@ -233,11 +230,10 @@ internal static class Protocol
         using var r = new BinaryReader(stream, Utf8);
         object? result = verb switch
         {
-            Verb.Status => new DaemonStatus(r.ReadInt32(), r.ReadInt32(), r.ReadInt64(), r.ReadInt64(), r.ReadInt32(),
-                r.ReadInt32(), Flag(r), r.ReadInt32(), r.ReadInt64(), r.ReadInt64(),
+            Verb.Status => new DaemonStatus(r.ReadInt32(), r.ReadInt32(), Flag(r), r.ReadInt32(),
                 new JournalTrackingStatistics(r.ReadInt64(), r.ReadInt64(), r.ReadInt64(), r.ReadInt64(), r.ReadInt64(),
                     r.ReadInt32(), r.ReadInt32(), Flag(r)) { IdleViolations = r.ReadInt64() }),
-            Verb.Fork => new DaemonLease(r.ReadString(), r.ReadString(), Flag(r)),
+            Verb.Fork => new DaemonLease(r.ReadString(), r.ReadString()),
             Verb.Checkpoint => ReadCheckpoint(r),
             Verb.Capabilities => ReadCapabilities(r),
             Verb.CheckpointAndPublish => ReadPublication(r),

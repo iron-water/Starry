@@ -29,8 +29,7 @@ static void Usage()
     Console.WriteLine();
     Console.WriteLine("  checkpoints   time mkdir, one-file edit and rename of a 100-file directory;");
     Console.WriteLine("                report Checkpoint.Incremental, ChangedPaths and JournalRecords");
-    Console.WriteLine("  warm          publish repeatedly, then rent warm-pool and direct-fork workspaces");
-    Console.WriteLine("                at the same head; report ColdRents ratio and latency");
+    Console.WriteLine("  warm          compare slot and direct fork latency at each published head");
     Console.WriteLine("  merge         plan a three-way merge and record ContentMerge and Conflict counts");
 #if STREAM_MERGE
     Console.WriteLine("  stream        bound and stream three inputs of --mib N MiB each (default 1)");
@@ -46,10 +45,7 @@ static void Usage()
     Console.WriteLine("  --publishes N      number of publish/rent rounds (default 6)");
     Console.WriteLine("  --rents-per-publish N  rents after each publish (default 1)");
     Console.WriteLine("  --interval-ms N    pace publishes, 6000 for ten per minute (default 0)");
-    Console.WriteLine("  --warm-every N     pre-warm the pool every N publishes (default 2, other rounds use idle slots if available)");
-    Console.WriteLine("  --warm-capacity N  warm entries (default 1; 0 disables pre-building)");
-    Console.WriteLine("  --warm-concurrency N  concurrent warm builds per pool (default 1)");
-    Console.WriteLine("  --queue-limit N    bounded warm request queue (default 4)");
+    Console.WriteLine("  --warm-capacity N  slot capacity (default 1)");
     Console.WriteLine("  --verify-files N   files sampled and hashed after each rent (default 3)");
     Console.WriteLine();
     Console.WriteLine("merge options:");
@@ -86,7 +82,7 @@ internal static class Commands
                 CheckpointScenarios.Run(parent, options, report);
                 break;
             case "warm":
-                await WarmRentScenarios.RunAsync(parent, options, report);
+                await SlotRentScenarios.RunAsync(parent, options, report);
                 break;
             case "merge":
                 MergeScenarios.Run(parent, options, report);

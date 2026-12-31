@@ -181,13 +181,13 @@ foreach (var job in jobs)
         var store = SnapshotStore.Open(basePath, options);
         var seed = store.Initialize("main", tree);
         store.CreateBranch("lane", seed);
-        using var pool = warm && job.Case != "FR1" ? store.EnableWorkspaceReuse("lane") : null;
+        var key = new SlotKey("layer-pair", "");
+        await using var pool = warm && job.Case != "FR1" ? new SlotPool(store, Path.Combine(root, "slots"), 1) : null;
         if (pool != null)
         {
             long prime = Stopwatch.GetTimestamp();
-            var built = pool.WarmAsync(1).AsTask().GetAwaiter().GetResult();
+            await (await pool.BorrowAsync(seed, key)).DisposeAsync();
             output.prime_ms = Since(prime);
-            if (built.Ready < 1) throw new IOException("No workspace ready after warmup");
         }
         output.prep_ms = Since(start);
         output.phases?.Collect(store, "prep");
@@ -207,23 +207,25 @@ foreach (var job in jobs)
         {
             string work = Path.Combine(root, "work");
             start = Stopwatch.GetTimestamp();
-            using var ws = store.Fork("lane", work);
+            await using var slot = pool == null ? null : await pool.BorrowAsync(seed, key);
+            using var ws = slot == null ? store.Fork("lane", work) : null;
+            if (slot != null) work = slot.Root;
             output.mount_ms = Since(start);
-            if (pool != null) output.adopted = pool.Snapshot().Adopted;
+            if (slot != null) output.adopted = slot.IsClean ? 0 : 1;
             output.phases?.Collect(store, "open");
             if (options.CollectTimings)
                 output.binding_bytes = new FileInfo(Directory.EnumerateFiles(Path.Combine(basePath, "workspaces"), "*.json").Single()).Length;
             output.exec_ms = output.commit_ms = 0;
             int cycles = job.Case == "W2" ? 20 : 1;
             long cyclesStart = Stopwatch.GetTimestamp();
-            using var loop = session ? new CycleShell(bash, ws.Root, powershell) : null;
+            using var loop = session ? new CycleShell(bash, work, powershell) : null;
             for (int i = 1; i <= cycles; ++i)
             {
                 var command = job.Case == "W2" ? job.Command.Replace("{i}", i.ToString()) : job.Command;
                 double remaining = cycles == 1 ? job.Budget : job.Budget - Stopwatch.GetElapsedTime(cyclesStart).TotalSeconds;
                 if (remaining <= 0) throw new TimeoutException("Workspace cycle budget expired");
                 if (powershell) command = PowerShellWorkloads.Translate(job, i);
-                var shell = loop == null ? RunShell(bash, ws.Root, command, remaining, powershell)
+                var shell = loop == null ? RunShell(bash, work, command, remaining, powershell)
                     : loop.Append(i, cycles, cyclesStart, job.Budget);
                 double exec = shell.ElapsedMs;
                 // A pipeline may report success even if find or du failed. The final tree alone cannot prove a read.
@@ -232,9 +234,11 @@ foreach (var job in jobs)
                 if (job.Case == "T3" && shell.Stdout.TrimEnd().Split('\n')[^1].Trim() != (job.Size == "1k" ? "1011" : "10101"))
                     throw new InvalidDataException("Wrong entry count from find | wc");
                 start = Stopwatch.GetTimestamp();
-                var checkpoint = ws.Checkpoint();
+                slot?.Capture();
+                var checkpoint = slot?.LastCheckpoint ?? ws!.Checkpoint();
                 long split = Stopwatch.GetTimestamp();
-                var published = store.Publish(ws, "lane", head);
+                var published = ws != null ? store.Publish(ws, "lane", head) :
+                    new PublishResult(store.TryUpdateRef(new("lane"), head, checkpoint.Id), checkpoint.Id);
                 long end = Stopwatch.GetTimestamp();
                 if (cycles > 1 && Stopwatch.GetElapsedTime(cyclesStart, end).TotalSeconds > job.Budget)
                     throw new TimeoutException("Workspace cycle budget expired");
@@ -253,11 +257,12 @@ foreach (var job in jobs)
                     checkpoint.FallbackReason });
             }
             start = Stopwatch.GetTimestamp();
-            ws.Destroy();
+            if (slot != null) await slot.DisposeAsync();
+            else ws!.Destroy();
             output.release_ms = Since(start);
-            pool?.Dispose(); // Include pool teardown in the total even when the workspace was recycled.
+            if (pool != null) await pool.DisposeAsync();
             output.unmount_ms = Since(start);
-            if (Directory.Exists(work)) throw new IOException("Workspace survived destroy");
+            if (slot == null && Directory.Exists(work)) throw new IOException("Workspace survived destroy");
         }
         output.ok = true;
         // Reopen and check committed bytes after closing the workspace. Validation is never timed.

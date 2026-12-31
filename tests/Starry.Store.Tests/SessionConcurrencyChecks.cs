@@ -225,14 +225,8 @@ internal static class SessionConcurrencyChecks
 
     private static void VerifyExit(SnapshotStore store, PipeIdentity owner, SessionOptions schedule)
     {
-        // A real process handle is required to distinguish exit from a reused PID. The
-        // private registration below avoids any dependency on a restart signing profile.
-        using var session = new StoreSession(store.Root, "main", owner, register:
-            static (SnapshotStore snapshot, string branch, WarmPoolOptions options, out int restored) =>
-            {
-                restored = 0;
-                return snapshot.EnableWorkspaceReuse(branch, options);
-            }, scheduling: schedule);
+        // A real process handle distinguishes exit from a reused PID.
+        using var session = new StoreSession(store.Root, "main", owner, remote: true, scheduling: schedule);
         using var child = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"))
         {
             UseShellExecute = false, RedirectStandardInput = true, CreateNoWindow = true,
@@ -270,7 +264,7 @@ internal static class SessionConcurrencyChecks
             return resume.Wait(Timeout);
         }));
         if (!holding.Wait(Timeout)) throw new TimeoutException("Did not start materialization.");
-        var seal = Task.Run(() => session.Seal(_ => 42));
+        var seal = Task.Run(session.Seal);
         try
         {
             Check(SpinWait.SpinUntil(() =>
@@ -281,6 +275,6 @@ internal static class SessionConcurrencyChecks
         }
         finally { resume.Set(); }
         Reject<IOException>(() => fork.WaitAsync(Timeout).GetAwaiter().GetResult());
-        Check(seal.WaitAsync(Timeout).GetAwaiter().GetResult() == 42, "seal runs after the cancelled reservation is cleaned up");
+        Check(seal.WaitAsync(Timeout).GetAwaiter().GetResult(), "seal runs after the cancelled reservation is cleaned up");
     }
 }

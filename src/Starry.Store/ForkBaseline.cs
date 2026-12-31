@@ -21,14 +21,6 @@ internal sealed class ForkBaseline
     private Dictionary<Guid, bool>? fileStates;
     private int closed, priorRecords;
     private string? batchFailure;
-    internal bool Reused { get; private set; }
-
-    // The return path verified these IDs against the previous lease and restored all dirty files.
-    internal void Recycled(string path, Guid identity)
-    {
-        Reused = true;
-        Copied(path, identity);
-    }
     internal Revision Basis { get; }
     internal DirectoryIndex Index { get; }
 
@@ -62,55 +54,6 @@ internal sealed class ForkBaseline
         created[slots[path]] = id ?? Guid.Empty;
     }
 
-    // Carry the original journal horizon across a trusted private roll-forward. Recheck retained files
-    // over the entire interval and explicitly verify replacement bytes before trusting their new IDs.
-    internal ForkBaseline Advance(string path, Revision next, DirectoryIndex replaced, CancellationToken ct)
-    {
-        if (Native.FileIdentity(path) != rootId || next.PolicyVersion != Basis.PolicyVersion)
-            throw new InvalidDataException("Pool identity or policy changed during advance.");
-        using var journal = options.OpenJournal(path);
-        var result = new ForkBaseline(next, Index, rootId, journal.Cursor, options) { Reused = true };
-        var retained = new HashSet<Guid>();
-        foreach (var item in Index.Items.Values)
-        {
-            ct.ThrowIfCancellationRequested();
-            if (item.Entry.Kind != EntryKind.File) continue;
-            if (replaced.Items.ContainsKey(item.Path))
-            {
-                string file = Path.Combine(path, item.Path);
-                Trees.NoLinks(file);
-                using var input = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, 1);
-                if (Native.TryFileIdentity(input.SafeFileHandle) is not Guid id ||
-                    PayloadHash.Digest(input, ct, out _) != item.Entry.Sha256)
-                    throw new InvalidDataException("Invalid replacement during advance.");
-                result.Recycled(item.Path, id);
-            }
-            else
-            {
-                var id = created[slots[item.Path]];
-                if (id == Guid.Empty || !retained.Add(id)) throw new InvalidDataException("Invalid retained identity.");
-                result.Recycled(item.Path, id);
-            }
-        }
-        journal.Read(start, (change, _) =>
-        {
-            if (retained.Contains(change.FileId)) throw new InvalidDataException("Retained file changed during advance.");
-        }, ct);
-        return result;
-    }
-
-    // Before changing a private copy, prove its original creation (or the last return) once.
-    // Carry the frozen high-water mark, not a cursor taken after validation, into Advance.
-    // The existing per-file slots already contain the verified IDs. No temporary binding is needed.
-    internal void VerifyForAdvance(Binding state, CancellationToken ct)
-    {
-        _ = Verify(state, ct, out _, out var horizon);
-        start = horizon;
-        Reused = true;
-    }
-
-    // Called between joined copy batches, including partial/deferred ones. A previously closed
-    // identity stays in the dictionary so any later write still invalidates the entire proof.
     internal void ObserveCopies(string root, ReadOnlySpan<Item> copies, CancellationToken ct)
     {
         if (batchFailure != null || invalidSource || Index.FileCount <= JournalBatch) return;
@@ -142,7 +85,6 @@ internal sealed class ForkBaseline
         int records = journal.Read(start, (change, _) =>
         {
             if (!files.TryGetValue(change.FileId, out bool alreadyClosed)) return;
-            if (Reused) throw new InvalidDataException("Returned copy changed before adoption.");
             // The exclusive copy accumulates CREATE, writes and timestamps through its first CLOSE.
             if (alreadyClosed)
             {
@@ -157,7 +99,7 @@ internal sealed class ForkBaseline
                 closed++;
             }
         }, ct);
-        if (!Reused && closed != files.Count) throw new InvalidDataException("Incomplete copy journal.");
+        if (closed != files.Count) throw new InvalidDataException("Incomplete copy journal.");
         return records;
     }
 
@@ -221,15 +163,6 @@ internal sealed class ForkBaseline
         return Basis with { RootId = rootId, Cursor = horizon, Fork = null };
     }
 
-    // Warm builds can do the full directory walk while the tree is still private. The idle proof
-    // starts at the horizon frozen before that walk. Adoption must bridge it and write a fresh seed.
-    internal RecycleProof PrepareIdle(string path, CancellationToken ct, out int records)
-    {
-        var state = new Binding(path, true, Basis.Id, Basis.Id, rootId);
-        var ids = Verify(state, ct, out records, out var horizon);
-        return new(Bind(ids, horizon), Index, options);
-    }
-
     internal Binding Complete(Binding state, CancellationToken ct, out int records, bool bindNow, out Revision? bound)
     {
         var ids = Verify(state, ct, out records, out var horizon);
@@ -280,15 +213,6 @@ internal sealed class ForkBaseline
 
 public sealed partial class SnapshotStore
 {
-    internal RecycleProof PrepareIdle(string path, ForkBaseline tracking, CancellationToken ct)
-    {
-        using var meter = Measure(StorePhase.BindFork);
-        var proof = tracking.PrepareIdle(path, ct, out int records);
-        proof.WatchIdle(this);
-        if (meter != null) meter.JournalRecords = records;
-        return proof;
-    }
-
     internal Binding FinishFork(Binding state, ForkBaseline? fork, CancellationToken ct, out Revision? bound, bool bindNow = true)
     {
         bound = null;
@@ -302,7 +226,6 @@ public sealed partial class SnapshotStore
         }
         catch (Exception e) when (Trees.JournalUnavailable(e))
         {
-            if (fork.Reused) throw new IOException("Returned workspace lost its identity proof.", e);
             if (meter != null) meter.FallbackReason = e.Message;
             return state;
         }

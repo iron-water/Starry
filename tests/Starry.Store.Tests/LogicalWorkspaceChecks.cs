@@ -10,7 +10,6 @@ internal static class LogicalWorkspaceChecks
         Exclusive(Path.Combine(root, "exclusive"));
         Conflict(Path.Combine(root, "conflict"));
         PublishDiscard(Path.Combine(root, "publish"));
-        Pool(Path.Combine(root, "pool"), native);
         Handoff(Path.Combine(root, "handoff"));
     }
 
@@ -186,26 +185,6 @@ internal static class LogicalWorkspaceChecks
         using (var untouched = new StreamReader(logical.OpenRead("sub/f1")))
             Check(changed.ReadToEnd() == "published" && untouched.ReadToEnd() == "base-1" && logical.Head == result.Head,
                 "logical reads resume from the published head without the discarded edit");
-    }
-
-    private static void Pool(string root, bool native)
-    {
-        var store = Setup(root);
-        using var pool = store.EnableWorkspaceReuse("main");
-        using var logical = store.OpenLogicalWorkspace("main");
-        string path = Path.Combine(root, "work");
-        Check(logical.GetExecutionRoot(path) == path && pool.Snapshot() is { Built: 0, ColdRents: 1 },
-            "a registered pool serves the first acquisition cold");
-        File.WriteAllText(Path.Combine(path, "sub", "f0"), "local");
-        logical.DiscardExecution();
-        long cold = pool.Snapshot().ColdRents;
-        Check(!Directory.Exists(path) && cold == 1 && (!native || pool.ReadyCount == 1),
-            "discard returns the repaired tree to the registered pool");
-        Check(logical.GetExecutionRoot(path) == path && File.ReadAllText(Path.Combine(path, "sub", "f0")) == "base-0" &&
-            pool.Snapshot().ColdRents == (native ? cold : cold + 1) && (!native || pool.Snapshot() is { Adopted: 1, Ready: 0 }),
-            "the next acquisition reuses the parked tree");
-        logical.DiscardExecution();
-        Check(!Directory.Exists(path), "final discard frees the path");
     }
 
     private static void Handoff(string root)

@@ -367,22 +367,9 @@ internal static class StoreDiagnosticsChecks
         string storeCRoot = P(Path.Combine("stores", "recovery"));
         var storeC = SnapshotStore.Open(storeCRoot);
         var seedC = storeC.Initialize("main", sourceC);
-        int failures = 0;
-        var broken = SnapshotStore.Open(storeCRoot, new StoreOptions
-        {
-            Policy = name => name == Path.Combine("sub", "f00") && Interlocked.Increment(ref failures) == 2
-                ? throw new IOException("injected copy failure") : EntryPolicy.Track
-        });
         string incompleteWork = P(Path.Combine("workspaces", "recovery-incomplete"));
-        using (var failed = broken.ForkDeferred(seedC, incompleteWork))
-        {
-            try
-            {
-                failed.WaitForReadyAsync().GetAwaiter().GetResult();
-                throw new InvalidOperationException("diagnostics: incomplete fork was materialized");
-            }
-            catch (IOException) { Check(failed.Current == seedC, "failed deferred fill keeps the base generation"); }
-        }
+        using (var interrupted = storeC.Fork(seedC, incompleteWork))
+            SnapshotStore.Write(storeC.WorkspaceFile(incompleteWork, ".json"), interrupted.InitialBinding with { Incomplete = true });
         var pendingIncomplete = storeC.InspectRecovery();
         var incompleteStatus = pendingIncomplete.IncompleteWorkspaces.Single();
         Check(pendingIncomplete.NeedsAttention && Same(incompleteStatus.Root!, incompleteWork) && incompleteStatus.Incomplete &&

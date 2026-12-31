@@ -51,32 +51,6 @@ internal sealed class DirectoryIndex(int capacity = 0)
         tree = null;
         return true;
     }
-    // A reusable lease keeps the first value of each path touched by its checkpoints. Capture can also
-    // replace the entire index; in that case the original index stays with the lease, not the new writer.
-    private Dictionary<string, Item?>? undo;
-    internal void BeginLease() => undo = new(Trees.PathComparer);
-    internal void ForgetLease() => undo = null;
-    internal bool RewindLease(CancellationToken ct, Dictionary<string, Item>? checkpointFiles)
-    {
-        var saved = undo ?? throw new InvalidOperationException("Untracked lease.");
-        PendingMetadata = null;
-        undo = null;
-        if (Ambiguous) throw new InvalidDataException("Ambiguous workspace identity.");
-        // Remove all new identities first, including both sides of swaps and case-only renames.
-        foreach (var (path, prior) in saved)
-        {
-            ct.ThrowIfCancellationRequested();
-            if (checkpointFiles != null && prior?.Entry.Kind == EntryKind.File &&
-                Items.TryGetValue(path, out var current) && current.Entry.Kind == EntryKind.File &&
-                current.Entry.FileId == prior.Entry.FileId && current.Path == prior.Path)
-                checkpointFiles.Add(path, current);
-            Set(path, null);
-        }
-        foreach (var old in saved.Values) if (old != null) Set(old.Path, old);
-        // Every edited path is still the same named file with its original ID; no topology changes.
-        return checkpointFiles?.Count == saved.Count;
-    }
-
     internal int FileCount { get; private set; }
     internal int LinkCount { get; private set; }
     internal int InternalLinks { get; private set; }
@@ -86,7 +60,6 @@ internal sealed class DirectoryIndex(int capacity = 0)
         bool removed = Items.Remove(path, out var old);
         if (!removed && item == null) return;
         IdentityVersion++;
-        undo?.TryAdd(path, old);
         tree = null;
         var parent = Path.GetDirectoryName(path)!;
         if (old != null)

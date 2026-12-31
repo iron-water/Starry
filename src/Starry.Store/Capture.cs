@@ -50,37 +50,26 @@ public sealed partial class SnapshotStore
             (renamed.Contains(id) || unstable.Count != 0 && BelowMove(Path.GetDirectoryName(prior)));
 
         internal int Read(string root, Guid rootId, DirectoryIndex index, JournalWindow journal, UsnCursor since, CancellationToken ct,
-            StoreOptions options, RecycleProof? recycling, HashSet<Guid>? restored)
+            StoreOptions options, bool slot)
         {
             int records = journal.Read(since, (c, _) =>
             {
                 string? parent = c.ParentId == rootId ? "" : index.Names.GetValueOrDefault(c.ParentId);
                 string? prior = index.Names.GetValueOrDefault(c.FileId);
                 if (prior == null && parent == null && c.FileId != rootId) return;
+                if (slot) RecycleProof.CheckChange(c);
                 if (c.FileId == rootId || !RecycleProof.IsFileEdit(c)) SimpleWindow = false;
-                if (recycling != null)
-                {
-                    if (c.FileId == rootId) { RecycleProof.CheckRootMove(c); return; }
-                    RecycleProof.CheckChange(c);
-                    if (prior != null) recycling.InvalidateLaterEdit(prior);
-                    if (parent == null && prior != null && (c.Reason & ChangeJournal.NamespaceChange) == 0)
-                        throw new InvalidDataException("File left the workspace during the lease.");
-                }
                 bool structural = (c.Reason & ChangeJournal.NamespaceChange) != 0;
                 if ((c.Reason & (0x10000 | 0x100000)) != 0 || (structural && c.FileId == rootId))
                     throw new InvalidDataException("Root, reparse or hard-link topology changed.");
                 if (c.FileId == rootId) return;
                 bool directory = c.Attributes.HasFlag(FileAttributes.Directory) || prior != null && index.Items[prior].Entry.Kind == EntryKind.Directory;
-                // An identity-checked inverse rename restores the old path. Keep descendant USNs
-                // and both parent rescans, but do not invalidate every clean child below this ID.
-                // Only identities in this index can ever reuse an old hash or a moved subtree.
-                // Bound memory by this tree, not the number of short-lived names on the volume.
                 if (prior != null && structural)
                 {
                     if ((c.Reason & 0x3000) != 0) renamed.Add(c.FileId);
                     if ((c.Reason & 0x0300) != 0) replaced.Add(c.FileId);
                 }
-                if (prior != null && directory && structural && restored?.Contains(c.FileId) != true)
+                if (prior != null && directory && structural)
                 {
                     Moved.Add(c.FileId);
                     unstable.Add(prior);
@@ -100,7 +89,7 @@ public sealed partial class SnapshotStore
             // Many independent identity opens within a single hot directory cost more than one
             // FILE_ID_EXTD_DIR_INFO walk. For ordinary scans restrict coalescing to pure file edits
             // without policy callbacks: never broaden the caller's policy evaluation footprint.
-            if (DirtyFiles.Count >= 32 && (recycling != null || SimpleWindow && options.Policy == null))
+            if (DirtyFiles.Count >= 32 && SimpleWindow && options.Policy == null)
             {
                 foreach (var group in DirtyFiles.GroupBy(p => Path.GetDirectoryName(p)!, Trees.PathComparer))
                 {
@@ -126,15 +115,14 @@ public sealed partial class SnapshotStore
     private readonly record struct PendingFile(string Path, DirectoryIdentities.Entry Info, EntryPolicy Policy,
         Item? Old, Item? Prior);
 
-    private Delta Scan(string root, Revision? previous, DirectoryIndex index, CancellationToken ct, ParallelCapture? parallel = null)
+    private Delta Scan(string root, Revision? previous, DirectoryIndex index, CancellationToken ct, ParallelCapture? parallel = null, bool slot = false)
     {
         using var meter = Measure(StorePhase.Scan);
-        return ScanCore(root, previous, index, ct, meter, parallel);
+        return ScanCore(root, previous, index, ct, meter, parallel, slot: slot);
     }
 
     private Delta ScanCore(string root, Revision? previous, DirectoryIndex index, CancellationToken ct,
-        PhaseMeter? meter, ParallelCapture? parallel, string? forceScan = null, RecycleProof? recycling = null,
-        HashSet<Guid>? restored = null)
+        PhaseMeter? meter, ParallelCapture? parallel, string? forceScan = null, bool slot = false)
     {
         ct.ThrowIfCancellationRequested();
         Trees.NoLinks(root);
@@ -153,9 +141,7 @@ public sealed partial class SnapshotStore
             next = journal.Cursor;
             if (reason == null && rootId.HasValue && previous != null && priorRoot == rootId && priorCursor is { } since && !index.Ambiguous)
             {
-                recycling?.SeedFrontier(frontier.DirtyFiles, frontier.DirtyIds, ct);
-                records = frontier.Read(root, rootId.Value, index, journal, since, ct, Options, recycling, restored);
-                recycling?.FenceCheckpoint(journal, ct);
+                records = frontier.Read(root, rootId.Value, index, journal, since, ct, Options, slot);
                 incremental = true;
                 if (previous.PolicyVersion != Options.PolicyVersion) reason = "Path policy changed.";
             }
@@ -172,12 +158,8 @@ public sealed partial class SnapshotStore
             meter.JournalRecords += records;
             meter.FallbackReason = reason;
         }
-        // A returned directory cannot fall back to a scan: metadata alone cannot rule out streams,
-        // hard links, security changes or edits hidden by a gap, even with TrustMetadataOnRescan.
-        if (recycling != null && (!incremental || reason != null))
-            throw new InvalidDataException(reason ?? "Lost the recycle journal.");
-        bool trust = incremental || Options.TrustMetadataOnRescan && !index.Ambiguous && rootId.HasValue && priorRoot == rootId;
         incremental &= reason == null;
+        bool trust = incremental || !slot && Options.TrustMetadataOnRescan && !index.Ambiguous && rootId.HasValue && priorRoot == rootId;
         var id = GenerationId.New();
         var updates = new List<Item>();
         List<PendingFile>? pending = null;
@@ -186,7 +168,6 @@ public sealed partial class SnapshotStore
         var missing = new HashSet<string>(Trees.PathComparer);
         var stack = new Stack<(string Path, bool Recursive)>();
         var removedDirectories = new Stack<string>();
-        List<(string From, string To, Guid Id)>? moves = null;
         if (!incremental) stack.Push(("", true));
         else
         {
@@ -195,16 +176,9 @@ public sealed partial class SnapshotStore
             {
                 var old = index.Items[path];
                 var full = Path.Combine(root, path);
-                if (recycling?.Captured(path) is { } captured && Identity(full) == captured.Entry.FileId)
-                {
-                    // This exact ID was hashed and staged at checkpoint; the journal rules out later writes.
-                    reused++;
-                    if (old != captured) updates.Add(captured);
-                    continue;
-                }
                 var info = new FileInfo(full);
                 if (old.Entry.Kind != EntryKind.File || !info.Exists || info.Attributes.HasFlag(FileAttributes.ReparsePoint) ||
-                    Identity(full) != old.Entry.FileId) return ScanCore(root, previous, index, ct, meter, parallel, "Entry identity changed.", recycling);
+                    Identity(full) != old.Entry.FileId) return ScanCore(root, previous, index, ct, meter, parallel, "Entry identity changed.", slot);
                 Record(path, new(info.Name, info.Attributes, old.Entry.FileId, info.Length, info.LastWriteTimeUtc.Ticks), old.Policy, old);
             }
         }
@@ -219,23 +193,11 @@ public sealed partial class SnapshotStore
             {
                 string relative = Path.Combine(directory, info.Name);
                 var policy = PolicyOf(relative);
-                if (policy == EntryPolicy.Derived) return;
-                if (recycling != null && (info.Link || info.Id == null || policy == EntryPolicy.Exclude ||
-                    Trees.CheckedRelative(relative) != relative))
-                    throw new InvalidDataException("Unsupported returned entry: " + relative);
-                if (policy == EntryPolicy.Exclude) return;
+                if (policy is EntryPolicy.Derived or EntryPolicy.Exclude) return;
                 index.Items.TryGetValue(relative, out var old);
                 if (old != null) missing.Remove(relative);
                 if (info.Directory)
                 {
-                    if (recycling != null && restored == null && !visit.Recursive && old == null && info.Id is Guid id &&
-                        frontier.Moved.Contains(id) && index.Names.TryGetValue(id, out var original) &&
-                        frontier.Rescan.Contains(Path.GetDirectoryName(original)!) && recycling.Target(relative) == null &&
-                        recycling.Target(original)?.Entry.Kind == EntryKind.Directory)
-                    {
-                        (moves ??= []).Add((relative, original, id));
-                        return; // Never return a partial delta. Replay below, even if the move is blocked.
-                    }
                     if (visit.Recursive || old?.Entry.Kind != EntryKind.Directory || old.Path != relative || old.Entry.FileId != info.Id ||
                         info.Id is Guid moved && frontier.Moved.Contains(moved)) stack.Push((relative, true));
                 }
@@ -245,12 +207,6 @@ public sealed partial class SnapshotStore
             if (children != null)
                 foreach (var child in children)
                     if (missing.Contains(child) && index.Items[child].Entry.Kind == EntryKind.Directory) removedDirectories.Push(child);
-        }
-        if (moves != null)
-        {
-            var undone = UndoDirectoryMoves(root, moves, ct);
-            var complete = ScanCore(root, previous, index, ct, meter, null, recycling: recycling, restored: undone);
-            return complete with { ScannedDirectories = scanned + complete.ScannedDirectories };
         }
         FlushHashes();
         while (removedDirectories.TryPop(out var dir))
@@ -287,13 +243,6 @@ public sealed partial class SnapshotStore
                 if (!item.SameEntry(old)) updates.Add(item);
                 return;
             }
-            if (recycling?.Captured(path) is { } saved && saved.Path == path && saved.Entry.FileId == info.Id &&
-                saved.Entry.Length == info.Length && saved.Entry.LastWriteUtcTicks == info.UtcTicks && saved.Attributes == info.Attributes)
-            {
-                reused++;
-                if (old != saved) updates.Add(saved);
-                return;
-            }
             Item? prior = old;
             if (!index.Ambiguous && info.Id is Guid identity && old?.Entry.FileId != identity &&
                 index.Names.TryGetValue(identity, out var source)) prior = index.Items[source];
@@ -303,13 +252,6 @@ public sealed partial class SnapshotStore
             {
                 reused++;
                 AddFile(file, (prior.Entry.Sha256!, prior.Entry.Mode));
-                return;
-            }
-            // Unrecognized identities and scratch files will be unlinked from the private copy, not
-            // published. Do not hash potentially huge transient data just to throw it away.
-            if (recycling != null && !recycling.CanRetain(path, info))
-            {
-                updates.Add(new(new TreeEntry(path, EntryKind.File, info.Length, info.UtcTicks, info.Id), null, info.Attributes, policy));
                 return;
             }
             hashed++;
@@ -410,7 +352,7 @@ public sealed partial class SnapshotStore
     }
 
     internal CaptureResult Capture(string root, Revision? previous, DirectoryIndex? cache, CancellationToken ct,
-        GenerationId? mergedParent = null, CommitMetadata? metadata = null)
+        GenerationId? mergedParent = null, CommitMetadata? metadata = null, bool slot = false)
     {
         var index = cache ?? new DirectoryIndex();
         if (Options.CrossLineageStore == null &&
@@ -423,7 +365,7 @@ public sealed partial class SnapshotStore
         bool speculate = shareCluster == 0 && OperatingSystem.IsWindows() && !Options.ShareWholeFiles &&
             (pipeline || previous != null && workers >= 2);
         using var parallel = speculate || shareCluster != 0 ? new ParallelCapture(this) : null;
-        var scan = Scan(root, previous, index, ct, speculate ? parallel : null);
+        var scan = Scan(root, previous, index, ct, speculate ? parallel : null, slot);
         var (id, rootId, next, updates, missing, incremental, records, _, reason, _, _, _) = scan;
         // Missing contains only old keys, with every surviving name removed under the store comparer.
         // When a large tree is entirely renamed/deleted, a new index is both cheaper and independent
@@ -454,6 +396,17 @@ public sealed partial class SnapshotStore
                 null, scan.SimpleWindow);
         }
         bool compact = previous == null || replaced || previous.Depth + 1 >= Options.CompactEvery;
+        // A slot may have crossed many generations without publishing. Rebind the
+        // inherited identities once, only when a real source change needs persisting.
+        if (slot && !compact && OperatingSystem.IsWindows() && index.PendingIds == null && !index.Ambiguous &&
+            index.Names.Count == index.Items.Count && index.Items.Count > 0)
+        {
+            var liveEntries = index.Tree().Entries;
+            var ids = new byte[checked(liveEntries.Count * 16)];
+            for (int i = 0; i < liveEntries.Count; i++)
+                liveEntries[i].FileId!.Value.TryWriteBytes(ids.AsSpan(16 * i));
+            index.PendingIds = ids;
+        }
         if (!compact && index.PendingMetadata is { } pending)
         {
             pending.ExceptWith(missing);

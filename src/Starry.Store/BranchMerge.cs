@@ -68,39 +68,12 @@ public sealed partial class SnapshotStore
         if (observed != expectedHead) return new(false, observed);
         var incoming = Head(source);
         if (expectedSource.HasValue && expectedSource.Value != incoming) return new(false, observed);
-        EnsureAvailable(incoming);
-        EnsureAvailable(observed);
-        var right = ReadSnapshot(incoming, ct);
-        var left = incoming == observed ? right : ReadSnapshot(observed, ct);
-        if (left.PolicyVersion != Options.PolicyVersion || right.PolicyVersion != Options.PolicyVersion)
-            throw new InvalidOperationException("Path policy changed. Recapture the tree first.");
-        // Direct parentage is a proof of ancestry even after history truncation. No directory index,
-        // DAG walk or materialization on a one-commit fast-forward.
-        var baseline = incoming == observed || right.Parents.Contains(observed) ? observed :
-            left.Parents.Contains(incoming) ? incoming : MergeBase(observed, incoming, ct);
-        var candidate = observed;
-        MergePlan? plan = null;
-        if (baseline != incoming)
-        {
-            if (baseline == observed && (rules == null || rules.Count == 0))
-            {
-                if (right.FileCount > Options.MaxFiles || right.Bytes > Options.MaxLogicalBytes)
-                    throw new NotSupportedException("Merged tree exceeds configured store limits.");
-                candidate = incoming;
-            }
-            else
-            {
-                rules ??= new();
-                var ours = LoadAvailable(observed);
-                var theirs = LoadAvailable(incoming);
-                var original = baseline == observed ? ours : Load(baseline);
-                plan = Plan(baseline, original, ours, theirs, rules, ct);
-                if (plan.HasConflicts) return new(false, observed, plan);
-                candidate = GenerationId.New();
-                var rejected = BuildMerge(candidate, observed, incoming, plan, rules, original, ours, theirs, ct);
-                if (rejected != null) return new(false, observed, rejected);
-            }
-        }
+        var left = MergeRoot(observed, ct);
+        var right = incoming == observed ? left : MergeRoot(incoming, ct);
+        var result = MergePair(left, right, rules ?? new(), ct);
+        if (!result.Published) return result;
+        var candidate = result.Head;
+        var plan = result.Plan;
         // The content callback may itself commit. Take both locks only after all expensive work, in
         // deterministic key order, and never lock the same branch twice.
         int order = string.CompareOrdinal(BranchKey(source), BranchKey(destination));

@@ -43,8 +43,8 @@ internal sealed partial class StoreSession
                 {
                     if (lease.Exited) throw new UnauthorizedAccessException();
                     if (releases.ContainsKey(key)) throw new IOException("Client is releasing its workspaces.");
-                    if (leases.Count >= 16) throw new InvalidOperationException("Active workspace limit reached.");
-                    // Publish the reservation before any wait for serial dispatch, disk or pool.
+                    if (leases.Count >= capacity) throw new InvalidOperationException("Active workspace limit reached.");
+                    // Publish the reservation before any wait for serial dispatch or disk.
                     // Release on another pipe can now find even a queued, unbuilt lease.
                     leases.Add(lease.Id, lease);
                 }
@@ -72,14 +72,14 @@ internal sealed partial class StoreSession
             try
             {
                 trace?.StartWork();
-                var workspace = lease.Workspace = pool.ForkReusable(root, out bool hit, ct, enterCold: () =>
+                trace?.WaitingForCold();
+                Workspace workspace;
+                using (Take(cold, ct, null))
                 {
-                    trace?.WaitingForCold();
-                    var slot = Take(cold, ct, null); // cold_wait_ms has its own interval
                     trace?.StartCold();
-                    return slot;
-                });
-                trace?.Rented(hit);
+                    workspace = lease.Workspace = store.Fork(branch, root, ct);
+                }
+                trace?.Rented();
                 directories.Verify();
                 lease.Identity = PrivateDirectories.Inspect(root);
                 using var pin = PrivateDirectories.Hold(root, lease.Identity);
@@ -87,7 +87,7 @@ internal sealed partial class StoreSession
                 if (!workspace.InitialBinding.Owned || workspace.InitialBinding.Identity != lease.Identity.Id ||
                     workspace.Root != root || workspace.Current != workspace.Base || store.Head(branch) != workspace.Base)
                     throw new IOException("Workspace or branch changed before delivery.");
-                var reply = new DaemonLease(lease.Id, root, hit);
+                var reply = new DaemonLease(lease.Id, root);
                 lock (state)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -152,9 +152,9 @@ internal sealed partial class StoreSession
             {
                 if (verb == Verb.Return)
                 {
-                    bool recycled = workspace.DestroyForReuse();
+                    workspace.Destroy();
                     Close(lease);
-                    return recycled;
+                    return true;
                 }
                 var result = workspace.TryDestroyDeferred();
                 if (result.Queued) Close(lease); // rejected admission leaves the live lease intact

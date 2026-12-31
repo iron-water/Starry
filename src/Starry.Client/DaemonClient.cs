@@ -122,12 +122,12 @@ public sealed class DaemonClient : IDisposable
         }
     }
 
-    /// <summary>Stop writers and close handles first. Consumes the lease. False indicates a cold discard.</summary>
+    /// <summary>Stop writers and close handles first. Deletes the private workspace and consumes the lease.</summary>
     public bool Return(string id)
     {
-        bool recycled = Call<bool>(Verb.Return, id);
+        bool returned = Call<bool>(Verb.Return, id);
         leases.Remove(id);
-        return recycled;
+        return returned;
     }
     /// <summary>Stop writers first. If admission fails the lease remains usable and may be retried.</summary>
     public ReclaimReceipt Destroy(string id)

@@ -12,18 +12,17 @@ namespace Starry.Client;
 internal partial class ClientJsonContext : JsonSerializerContext;
 
 // SnapshotStore.CheckRoot requires disjoint trees. One exclusive registration IN the store
-// binds a fixed sibling and both of its subdirectories by volume and file identity. Never
+// binds a fixed sibling and its work directory by volume and file identity. Never
 // adopt a pre-existing sibling on first use, even if it happens to have the right name.
 [SupportedOSPlatform("windows")]
 internal sealed class PrivateDirectories : IDisposable
 {
     internal string Root { get; }
     internal string Work { get; }
-    internal string Pool { get; }
     internal string Trash => Path.Combine(Root, "reclaims");
     private readonly List<SafeFileHandle> pins = [];
     private readonly List<(string Path, FileId Identity)> guarded = [];
-    internal readonly record struct Registration(FileId Store, FileId Home, FileId Work, FileId Pool);
+    internal readonly record struct Registration(FileId Store, FileId Home, FileId Work);
     [StructLayout(LayoutKind.Sequential)]
     internal readonly record struct FileId(ulong Volume, Guid Id);
 
@@ -37,10 +36,9 @@ internal sealed class PrivateDirectories : IDisposable
             Root.AsSpan(3).Contains(':') || new DriveInfo(Root[..3]).DriveType != DriveType.Fixed)
             throw new ArgumentException("Expected a local store on a fixed drive.", nameof(root));
         // A direct client may have a different token, or the service may be busy. Never
-        // borrow its pool, singleton registration, or integrity label for a local session.
+        // borrow its singleton registration, or integrity label for a local session.
         string home = local ? Root + ".direct-" + Guid.NewGuid().ToString("N") : Root + ".daemon";
         Work = Path.Combine(home, "work");
-        Pool = Path.Combine(home, "pools");
         try
         {
             // Pin all movable ancestors. All opens, including the marker and the singleton
@@ -62,7 +60,7 @@ internal sealed class PrivateDirectories : IDisposable
             if (local)
             {
                 byte[] acl = PrivateAcl(owner);
-                foreach (string path in new[] { home, Work, Pool }) temporary.Add((path, Pin(path, acl)));
+                foreach (string path in new[] { home, Work }) temporary.Add((path, Pin(path, acl)));
                 Pin(Trash, disposition: OpenOrCreate);
                 return;
             }
@@ -78,7 +76,7 @@ internal sealed class PrivateDirectories : IDisposable
             catch (Win32Exception ex) when (ex.NativeErrorCode == 2) { }
 
             var security = known == null ? PrivateAcl(owner) : null;
-            var actual = new Registration(store, Pin(home, security), Pin(Work, security), Pin(Pool, security));
+            var actual = new Registration(store, Pin(home, security), Pin(Work, security));
             if (known != null && known != actual) throw new IOException("Daemon directory registration mismatch.");
             if (known == null)
             {

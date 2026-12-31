@@ -56,14 +56,14 @@ public sealed class ResidentJournal : IDisposable
         internal volatile bool Changed;
         internal void Check()
         {
-            if (Changed) throw new InvalidDataException("Private recycled tree changed before delivery.");
+            if (Changed) throw new InvalidDataException("Idle slot changed before delivery.");
         }
     }
 
     private sealed class Watch(DirectoryIndex index, Guid root, UsnCursor from, IdleGuard? idle, HashSet<Guid>? existing)
     {
         // Never consult a mutable directory index from the polling thread. Keep only the
-        // baseline identities used by Frontier.Read and VerifyIdle, including the root.
+        // baseline identities used by Frontier.Read and VerifySlot, including the root.
         internal readonly WeakReference<DirectoryIndex> Index = new(index);
         internal readonly HashSet<Guid> Ids = existing ?? new HashSet<Guid>(index.Names.Keys) { root };
         internal readonly Guid Root = root;
@@ -75,7 +75,7 @@ public sealed class ResidentJournal : IDisposable
         internal readonly List<PositionedChange> Matches = [];
         private long version = index.IdentityVersion;
 
-        // The workspace owner calls this under its lease. A rewind can change the ID set in
+        // The workspace owner calls this under its lease. A switch can change the ID set in
         // place without changing its count. Recheck every ID after a mutation before reuse.
         internal bool CoversIndex(DirectoryIndex current)
         {

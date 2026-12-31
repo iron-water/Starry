@@ -5,7 +5,7 @@ using System.Text;
 using Starry;
 using Starry.Store;
 
-namespace WorkspaceReuse;
+namespace SlotBenchmarks;
 
 // Every sample starts with a fresh store instance and a new branch on the shared immutable seed,
 // except --arms shared: it performs the same direct transactions as logical, but all shared rows
@@ -88,31 +88,39 @@ internal static class LogicalChanges
                 double prepare = Split();
                 using var session = store.CreateLogicalWorkspace(branch, seed);
                 double branchMs = Split();
-                using var pool = arm == "fixed" ? store.EnableWorkspaceReuse(branch) : null;
+                var pool = arm == "fixed" ? new SlotPool(store, Path.Combine(root, branch), 1) : null;
+                long hits = 0;
                 prepare += Split();
                 double firstOpen = 0, nextOpen = 0, firstEdit = 0, nextEdit = 0, cleanup = 0;
                 for (int step = 0; step < cycles; step++)
                 {
                     var before = session.Head;
                     using var batch = arm is "logical" or "shared" ? session.BeginChanges() : null;
-                    if (arm == "fixed" && step > 0) session.ReforkExecution();
-                    else if (batch == null) session.GetExecutionRoot(work);
+                    var slot = pool?.BorrowAsync(before, new("logical", "")).AsTask().GetAwaiter().GetResult();
+                    if (slot != null && !slot.IsClean) hits++;
+                    if (batch == null && slot == null) session.GetExecutionRoot(work);
                     if (step == 0) firstOpen = Split(); else nextOpen += Split();
                     for (int i = 0; i < d; i++)
                     {
                         FillPayload(payload, i, step + 1);
                         if (batch != null) batch.Write(RelativeName(i), payload);
-                        else File.WriteAllBytes(Path.Combine(work, RelativeName(i)), payload);
+                        else File.WriteAllBytes(Path.Combine(slot?.Root ?? work, RelativeName(i)), payload);
                     }
-                    var result = batch?.Commit() ?? session.PublishExecution();
+                    PublishResult result;
+                    if (slot == null) result = batch?.Commit() ?? session.PublishExecution();
+                    else
+                    {
+                        var updated = slot.Capture();
+                        result = new(store.TryUpdateRef(new(branch), before, updated), session.Refresh());
+                        slot.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                    }
                     if (step == 0) firstEdit = Split(); else nextEdit += Split();
                     if (!result.Published || result.WorkspaceUpdateError != null || result.Head == before || result.Head != session.Head)
                         throw new InvalidDataException($"{arm} failed to publish step {step + 1}.");
                     if (arm == "cold") session.DiscardExecution();
                     cleanup += Split();
                 }
-                long hits = pool?.Snapshot().Reforked ?? 0;
-                pool?.Dispose();
+                pool?.DisposeAsync().AsTask().GetAwaiter().GetResult();
                 if (session.ExecutionRoot != null) session.DiscardExecution();
                 session.Dispose();
                 cleanup += Split();

@@ -6,7 +6,7 @@ using Starry.Store;
 
 /// <summary>Crash / interruption injection matrix and quota / mixed reclamation boundary tests covering:
 /// (1) Stage .building interruption, (2) CompactWorkspace tmp/orphan crash, (3) Reclamation.FinishMoves
-/// mid-rename crash, (4) Workspace.TryRefork incomplete binding crash, and (5) tight budget / mixed
+/// mid-rename crash, (4) incomplete workspace binding crash, and (5) tight budget / mixed
 /// deferred+synchronous GC reclamation with ForecastGarbage parity and MaxLogicalBytes fail-closed checks.</summary>
 internal static class CrashRecoveryChecks
 {
@@ -28,7 +28,7 @@ internal static class CrashRecoveryChecks
         StageBuildingCrash(Path.Combine(root, "stage-crash"));
         CompactWorkspaceCrash(Path.Combine(root, "compact-crash"));
         await ReclamationFinishMovesCrash(Path.Combine(root, "reclaim-crash"), native);
-        TryReforkIncompleteCrash(Path.Combine(root, "refork-crash"));
+        IncompleteBindingCrash(Path.Combine(root, "binding-crash"));
         await QuotaAndMixedReclamationPressure(Path.Combine(root, "quota-pressure"), native);
     }
 
@@ -185,13 +185,13 @@ internal static class CrashRecoveryChecks
         using (var w2 = reopened.OpenWorkspace(ws2Dir)) w2.Destroy();
     }
 
-    // 4. Simulated crash mid-Workspace.TryRefork: binding was persisted with Incomplete = true before repair
+    // 4. Simulated interrupted workspace binding: binding was persisted with Incomplete = true before repair
     // finished. Reopen must report IncompleteForkException, ForgetWorkspace must refuse, InspectRecovery must
     // surface it, and DiscardIncompleteFork / DetachIncompleteFork must recover cleanly.
-    private static void TryReforkIncompleteCrash(string root)
+    private static void IncompleteBindingCrash(string root)
     {
         string seed = Directory.CreateDirectory(Path.Combine(root, "seed")).FullName;
-        File.WriteAllText(Path.Combine(seed, "a.txt"), "hello-refork");
+        File.WriteAllText(Path.Combine(seed, "a.txt"), "hello-recovery");
         string storeDir = Path.Combine(root, "store");
         var store = SnapshotStore.Open(storeDir);
         var gen = store.Initialize("main", seed);
@@ -201,7 +201,7 @@ internal static class CrashRecoveryChecks
         using (store.Fork(gen, wsDiscard)) { }
         using (store.Fork(gen, wsDetach)) { }
 
-        // Inject Incomplete = true into both workspace binding files (exact state written at Refork.cs:37)
+        // Inject Incomplete = true into both workspace binding files
         void MarkIncomplete(string wsDir)
         {
             foreach (string f in Directory.GetFiles(Path.Combine(storeDir, "workspaces"), "*.json"))
@@ -224,9 +224,9 @@ internal static class CrashRecoveryChecks
         var reopened = SnapshotStore.Open(storeDir);
         var report = reopened.InspectRecovery();
         Check(report.NeedsAttention && report.IncompleteWorkspaces.Count == 2,
-            "InspectRecovery surfaces both TryRefork Incomplete bindings");
+            "InspectRecovery surfaces both incomplete bindings");
         Check(Throws<IncompleteForkException>(() => reopened.OpenWorkspace(wsDiscard)),
-            "OpenWorkspace fails closed with IncompleteForkException after TryRefork crash");
+            "OpenWorkspace fails closed with IncompleteForkException after an interrupted binding");
         Check(Throws<IncompleteForkException>(() => reopened.ForgetWorkspace(wsDiscard)),
             "ForgetWorkspace refuses Incomplete binding");
 

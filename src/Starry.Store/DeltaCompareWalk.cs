@@ -1,69 +1,62 @@
 namespace Starry.Store;
 
-/// <summary>The two folded change paths and the shared history of one comparison.</summary>
-/// <param name="Common">Deepest generation present on both storage chains.</param>
-/// <param name="From">Generations above <paramref name="Common"/> on the first chain, newest first.</param>
-/// <param name="To">Generations above <paramref name="Common"/> on the second chain, newest first.</param>
-/// <param name="Overlay">First generation on either chain that rebinds identities through a fork overlay.</param>
-internal sealed record DeltaPath(Revision Common, IReadOnlyList<Revision> From, IReadOnlyList<Revision> To, Revision? Overlay);
-
-// Storage-chain navigation for the delta comparison. Each manifest is read once per call through the
-// checksum-validated reader and every followed storage parent must sit exactly one depth below its child,
-// like the chain validation of a complete replay. No directory index and no manifest tree is built.
-internal sealed class DeltaChainWalk(SnapshotStore store, CancellationToken ct)
+public sealed partial class SnapshotStore
 {
-    private readonly Dictionary<GenerationId, Revision> revisions = [];
+    private sealed record DeltaNames(HashSet<string> Names, GenerationId? Common, int LeftCount, int RightCount);
 
-    internal Revision Read(GenerationId id)
+    // ReadRoot has authenticated the storage chains. The shared suffix contains no changed
+    // paths, even when its last manifest holds every entry in a very large initial import.
+    private DeltaNames DiffLogicalDelta(PageRoot left, PageRoot right, CancellationToken ct)
     {
-        ct.ThrowIfCancellationRequested();
-        if (revisions.TryGetValue(id, out var known)) return known;
-        var revision = store.ReadRevision(id);
-        revisions.Add(id, revision);
-        return revision;
-    }
-
-    /// <summary>The storage parent of a generation, verified against its storage depth.</summary>
-    internal Revision Parent(Revision child)
-    {
-        if (child.StorageParent is not { } parent) throw new InvalidDataException("Broken generation chain.");
-        var older = Read(parent);
-        if (older.Depth + 1 != child.Depth) throw new InvalidDataException("Broken generation chain.");
-        return older;
-    }
-
-    /// <summary>Walks both storage chains once and returns the deepest shared generation with the generations
-    /// that separate each end from it. Null when the chains never meet. The shared history is walked to its
-    /// root as well: the fold must know whether any generation on the two chains rebinds identities, and that
-    /// walk verifies the remaining depth links of both chains.</summary>
-    internal DeltaPath? Find(GenerationId from, GenerationId to)
-    {
-        var fromPath = new List<Revision>();
-        var toPath = new List<Revision>();
-        var left = Read(from);
-        var right = Read(to);
-        while (left.Depth > right.Depth) { fromPath.Add(left); left = Parent(left); }
-        while (right.Depth > left.Depth) { toPath.Add(right); right = Parent(right); }
-        while (left.Id != right.Id)
+        var names = new HashSet<string>(Trees.PathComparer);
+        int a = left.Chain.Length, b = right.Chain.Length;
+        while (a > 0 && b > 0 && left.Chain[a - 1].Id == right.Chain[b - 1].Id) { a--; b--; }
+        using var scan = new PageReader(this);
+        if (a == left.Chain.Length)
         {
-            fromPath.Add(left);
-            toPath.Add(right);
-            // Equal depths and different identifiers: two roots that share nothing.
-            if (left.StorageParent is null || right.StorageParent is null) return null;
-            left = Parent(left);
-            right = Parent(right);
+            // Compaction severs storage parentage while preserving the logical DAG. Compare
+            // immediate children only in directories whose authenticated digest differs.
+            if (left.TreeHash != right.TreeHash) CompareDirectories();
+            return new(names, null, 0, 0);
         }
-        Revision? overlay = null;
-        for (var step = left; ;)
+        Fold(left, a);
+        Fold(right, b);
+        return new(names, left.Chain[a].Id, a, b);
+
+        void Fold(PageRoot tip, int count)
         {
-            ct.ThrowIfCancellationRequested();
-            if (step.Fork?.ParentIds is not null) { overlay = step; break; }
-            if (step.StorageParent is null) break;
-            step = Parent(step);
+            for (int i = 0; i < count; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var root = i == 0 ? tip : ReadLocalRoot(tip.Chain[i].Id);
+                var local = ReadRows(root, scan, includeInherited: false, null, ct);
+                foreach (var item in local.Updates) names.Add(item.Path);
+                names.UnionWith(local.Removed);
+            }
         }
-        if (overlay is null)
-            foreach (var revision in fromPath.Concat(toPath))
-                if (revision.Fork?.ParentIds is not null) { overlay = revision; break; }
-        return new(left, fromPath, toPath, overlay);
+
+        void CompareDirectories()
+        {
+            var before = ReadDirHashes(left, scan);
+            var after = ReadDirHashes(right, scan);
+            foreach (string dir in before.Keys.Union(after.Keys, Trees.PathComparer))
+            {
+                ct.ThrowIfCancellationRequested();
+                bool was = before.TryGetValue(dir, out var oldHash);
+                bool now = after.TryGetValue(dir, out var newHash);
+                if (was && now && oldHash.AsSpan().SequenceEqual(newHash)) continue;
+                var children = was ? CollectDirectChildren(left.Pages, dir, null, ct, scan)
+                    .ToDictionary(e => e.RelativePath, Trees.PathComparer) : new(Trees.PathComparer);
+                if (now)
+                {
+                    foreach (var child in CollectDirectChildren(right.Pages, dir, null, ct, scan))
+                    {
+                        if (!children.Remove(child.RelativePath, out var old) || !old.SameContent(child))
+                            names.Add(child.RelativePath);
+                    }
+                }
+                names.UnionWith(children.Keys);
+            }
+        }
     }
 }

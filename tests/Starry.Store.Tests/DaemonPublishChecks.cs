@@ -109,7 +109,7 @@ internal static class DaemonPublishChecks
         using var left = new DaemonClient(name);
         using var right = new DaemonClient(name);
         var peer = left.Capabilities();
-        Check(peer.ProtocolVersion == 2 && peer.SupportsCheckpointAndPublish && peer.Branch == Branch &&
+        Check(peer.ProtocolVersion == Protocol.Version && peer.SupportsCheckpointAndPublish && peer.Branch == Branch &&
             peer.Head == initial && peer.SessionId == right.Capabilities().SessionId, "negotiated branch, head and epoch");
         var a = left.Fork();
         var b = right.Fork();

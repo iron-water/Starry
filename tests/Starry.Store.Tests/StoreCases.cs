@@ -195,24 +195,15 @@ public static class StoreCases
 
         if (hasDirectoryLink)
         {
-            using var pool = new WarmPool(store, "main", new() { Capacity = 1 });
-            pool.WarmAsync().GetAwaiter().GetResult();
-            using var lease = pool.RentAsync(Path.Combine(caseDir, "moved")).GetAwaiter().GetResult();
-            var alias = Path.Combine(lease.Destination, "link-dir", "leaf");
+            using var lease = store.Fork(seed, Path.Combine(caseDir, "moved"));
+            var alias = Path.Combine(lease.Root, "link-dir", "leaf");
             File.WriteAllText(alias, "through moved link");
-            var saved = lease.Workspace.Checkpoint();
+            var saved = lease.Checkpoint();
             using var content = new StreamReader(store.OpenRead(saved.Id, "nested/leaf"));
-            Check(lease.FromWarmPool && saved.ChangedPaths == 1 && content.ReadToEnd() == "through moved link" &&
+            Check(saved.ChangedPaths == 1 && content.ReadToEnd() == "through moved link" &&
                 File.ReadAllText(Path.Combine(source, "nested", "leaf")) == "nested payload",
-                "adopted warm fork tracks writes through the rebased absolute link");
-            lease.Workspace.Destroy();
-        }
-        string hot = hasDirectoryLink ? Path.Combine("link-dir", "leaf") : "link-file";
-        using (var early = store.ForkDeferred(seed, Path.Combine(caseDir, "early"), new() { InitialPaths = [hot] }))
-        {
-            Check(early.PendingFiles == 0 && File.ReadAllText(Path.Combine(early.Root, hot)) ==
-                (hasDirectoryLink ? "nested payload" : "payload"), "initial paths crossing a link also have their target bytes");
-            early.Destroy();
+                "fork tracks writes through the rebased absolute link");
+            lease.Destroy();
         }
         string work = Path.Combine(caseDir, "work");
         using var ws = store.Fork("main", work);

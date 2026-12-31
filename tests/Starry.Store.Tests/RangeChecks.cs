@@ -182,17 +182,14 @@ internal static class RangeChecks
         Require(visited == 1 && db.Head("main") == seed, "branch isolation");
         if (native)
         {
-            using var pool = db.EnableWorkspaceReuse("work");
             string path = view.GetExecutionRoot(Path.Combine(root, "exec"));
             File.WriteAllText(Path.Combine(path, "sub", "new.txt"), "local");
             using var remote = db.BeginChanges("work", before);
             remote.Write("sub/new.txt", "remote"u8);
             var result = remote.Commit();
-            Require(result.Published && view.ReforkExecution() == result.Head && view.ExecutionRoot == path &&
+            view.DiscardExecution();
+            Require(result.Published && view.Refresh() == result.Head && view.GetExecutionRoot(path) == path &&
                 File.ReadAllText(Path.Combine(path, "sub", "new.txt")) == "remote", "fixed path handoff");
-            pool.Dispose();
-            try { view.ReforkExecution(); throw new Exception("refork after pool shutdown"); }
-            catch (ObjectDisposedException) { Require(view.GetExecutionRoot(path) == path, "refused handoff retains old lease"); }
             view.DiscardExecution();
         }
         Console.WriteLine("PASS Logical text edits, namespace, filtered visits and bounded searches");

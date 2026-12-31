@@ -23,8 +23,6 @@ public sealed partial class Workspace
                 Destroy(ct);
                 return new(false, binding.Owned ? "identity-unavailable" : "detached", 0);
             }
-            fill?.CancelAndDrain();
-            CheckIdentity();
             ReclaimReceipt result;
             using (Store.Enter(ct)) result = Store.TryRetire(binding, revision, index, ct);
             if (result.Queued) Dispose();

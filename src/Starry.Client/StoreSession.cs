@@ -9,25 +9,22 @@ internal interface ILocalSession : IDisposable
     object? Execute(Verb verb, string operand, Guid client, uint pid = 0);
 }
 
-internal sealed record SessionOptions(bool Parallel = false, int ColdSlots = 1, int CopyWorkers = 0,
-    int PoolSlots = 1, WarmRefillBudget? Refill = null);
+internal sealed record SessionOptions(bool Parallel = false, int ColdSlots = 1, int CopyWorkers = 0);
 
 // Lock order: optional serial admission -> individual lease -> Workspace.Gate -> store access
 // -> branch/admission lock. State is a leaf: only reservations, lifetime checks and counters.
-// Never wait for a lease, disk, pool, timer or a client while holding the state lock.
+// Never wait for a lease, disk, timer or a client while holding the state lock.
 [SupportedOSPlatform("windows")]
 internal sealed partial class StoreSession : ILocalSession
 {
-    internal delegate WarmPool Register(SnapshotStore store, string branch, WarmPoolOptions options, out int restored);
     private readonly object state = new(), lifecycle = new();
     private readonly SemaphoreSlim? serial;
     private readonly SemaphoreSlim shortReads = new(8, 8), longReads = new(2, 2), cold;
     private readonly PrivateDirectories directories;
     private readonly SnapshotStore store;
     private readonly string branch;
-    private readonly WarmPool pool;
     private readonly ResidentJournal? tracker;
-    private readonly int restored;
+    private readonly int capacity;
     private readonly Timer drain;
     private readonly SessionLog? diagnostics;
     private readonly bool local;
@@ -35,13 +32,13 @@ internal sealed partial class StoreSession : ILocalSession
     private long lastRequest;
     private bool stopping, disposed;
 
-    internal StoreSession(string root, string branch, PipeIdentity owner, int capacity = 1, int maxPending = 16,
-        long maxBytes = 8L << 30, Register? register = null, SessionOptions? scheduling = null, SessionLog? diagnostics = null)
+    internal StoreSession(string root, string branch, PipeIdentity owner, int capacity = 16, int maxPending = 16,
+        long maxBytes = 8L << 30, bool remote = false, SessionOptions? scheduling = null, SessionLog? diagnostics = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(branch);
         if (capacity is < 1 or > 16 || maxPending < 0 || maxBytes < 0) throw new ArgumentOutOfRangeException(nameof(capacity));
         scheduling ??= new();
-        if (scheduling.ColdSlots is not (1 or 2 or 4) || scheduling.CopyWorkers < 0 || scheduling.PoolSlots is < 1 or > 16)
+        if (scheduling.ColdSlots is not (1 or 2 or 4) || scheduling.CopyWorkers < 0)
             throw new ArgumentOutOfRangeException(nameof(scheduling));
         serial = scheduling.Parallel ? null : new(1, 1);
         // Every destination is on the single, pinned work volume of this daemon. Bound both
@@ -49,7 +46,8 @@ internal sealed partial class StoreSession : ILocalSession
         cold = new(scheduling.ColdSlots, scheduling.ColdSlots);
         this.branch = branch;
         this.diagnostics = diagnostics;
-        local = register == null;
+        local = !remote;
+        this.capacity = capacity;
         directories = new(root, owner, local);
         try
         {
@@ -57,28 +55,17 @@ internal sealed partial class StoreSession : ILocalSession
             {
                 ManualReclaimDrain = true, MaxPendingReclaims = maxPending, MaxPendingReclaimBytes = maxBytes,
                 ReadIndexCacheEntries = 524_288, CachedLeafPages = 128,
-                MaxCopyWorkers = scheduling.CopyWorkers == 0 && (scheduling.Parallel || scheduling.Refill != null)
+                MaxCopyWorkers = scheduling.CopyWorkers == 0 && scheduling.Parallel
                     ? new CloneOptions().MaxParallelism : scheduling.CopyWorkers
             });
             _ = store.Head(branch);
-            var options = new WarmPoolOptions
-            {
-                Directory = directories.Pool, Capacity = capacity, MaxConcurrency = scheduling.PoolSlots,
-                RefillBudget = scheduling.Refill
-            };
-            if (register == null) pool = store.EnableWorkspaceReuse(branch, options);
-            else
-            {
-                tracker = store.EnableJournalTracking();
-                pool = register(store, branch, options, out restored);
-            }
+            if (remote) tracker = store.EnableJournalTracking();
             pending = CountPending();
             lastRequest = Environment.TickCount64;
             drain = new Timer(DrainIfIdle, null, 250, Timeout.Infinite);
         }
         catch
         {
-            pool?.Dispose();
             tracker?.Dispose();
             directories.Dispose();
             throw;
@@ -110,7 +97,6 @@ internal sealed partial class StoreSession : ILocalSession
         var reservation = Admit(verb, client, pid, busy, trace);
         try
         {
-            using var priority = busy ? pool.EnterForeground() : null;
             using var turn = serial == null ? null : Take(serial, ct, trace);
             if (verb is Verb.Stat or Verb.List or Verb.ReadFile or Verb.ReadFiles)
             {
@@ -134,9 +120,7 @@ internal sealed partial class StoreSession : ILocalSession
             {
                 int count;
                 lock (state) count = leases.Count;
-                var stats = pool.Snapshot();
-                return new DaemonStatus(count, stats.Ready, stats.Adopted, stats.Recycled, restored,
-                    CountPending(), local, Volatile.Read(ref drainErrors), stats.ColdRents, stats.Evicted,
+                return new DaemonStatus(count, CountPending(), local, Volatile.Read(ref drainErrors),
                     tracker?.Statistics ?? default);
             }
             if (verb == Verb.Capabilities) return publications.Capabilities(store, branch);
@@ -173,19 +157,15 @@ internal sealed partial class StoreSession : ILocalSession
         }
         finally
         {
-            try { if (trace != null) trace.Refill = pool.Snapshot().Refill; }
-            finally
+            lock (state)
             {
-                lock (state)
+                if (verb == Verb.Release)
                 {
-                    if (verb == Verb.Release)
-                    {
-                        var key = (client, pid);
-                        if (--releases[key] == 0) releases.Remove(key);
-                    }
-                    if (busy && --foreground == 0) lastRequest = Environment.TickCount64;
-                    if (--inFlight == 0 && stopping) Monitor.PulseAll(state);
+                    var key = (client, pid);
+                    if (--releases[key] == 0) releases.Remove(key);
                 }
+                if (busy && --foreground == 0) lastRequest = Environment.TickCount64;
+                if (--inFlight == 0 && stopping) Monitor.PulseAll(state);
             }
         }
     }
@@ -266,7 +246,6 @@ internal sealed partial class StoreSession : ILocalSession
         int errors = store.DrainReclaimsAsync().GetAwaiter().GetResult().Count;
         if (trace != null)
         {
-            trace.Refill = pool.Snapshot().Refill;
             trace.ServingDone(null, errors != 0);
         }
         return errors;
@@ -283,12 +262,6 @@ internal sealed partial class StoreSession : ILocalSession
             int errors = Drain("idle-drain");
             Volatile.Write(ref drainErrors, errors);
             if (errors != 0) Volatile.Write(ref pending, 1);
-            else
-            {
-                // Quiesce joins this callback. Leave the state lock before taking the pool gate.
-                lock (state) if (stopping) return;
-                pool.ReclaimsDrained();
-            }
         }
         catch (Exception)
         {
@@ -312,7 +285,7 @@ internal sealed partial class StoreSession : ILocalSession
         drain.DisposeAsync().AsTask().GetAwaiter().GetResult();
     }
 
-    internal int Seal(Func<WarmPool, int> save)
+    internal bool Seal()
     {
         lock (lifecycle)
         {
@@ -320,7 +293,7 @@ internal sealed partial class StoreSession : ILocalSession
             Quiesce();
             directories.Verify();
             ReleaseExitedClients();
-            return leases.Count == 0 ? save(pool) : 0;
+            return leases.Count == 0;
         }
     }
 
@@ -333,7 +306,6 @@ internal sealed partial class StoreSession : ILocalSession
             Quiesce();
             using (directories)
             using (tracker)
-            using (pool)
             using (serial)
             using (shortReads)
             using (longReads)

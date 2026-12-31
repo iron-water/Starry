@@ -66,7 +66,7 @@ internal static class MergeScenarios
 #endif
 
                 var (planMs, plan) = Timed.Measure(() =>
-                    store.PlanMerge(baseline, oursCheckpoint.Id, theirsCheckpoint.Id, rules));
+                    store.PlanMerge(oursCheckpoint.Id, theirsCheckpoint.Id, rules));
                 int contentMerges = plan.Entries.Count(entry => entry.Strategy == MergeStrategy.ContentMerge);
                 int conflicts = plan.Entries.Count(entry => entry.Strategy == MergeStrategy.Conflict);
                 string verification = VerifyPlan(store, plan, rules, baseline, oursCheckpoint.Id, theirsCheckpoint.Id,

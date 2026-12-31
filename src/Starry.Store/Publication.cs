@@ -4,23 +4,13 @@ public sealed partial class SnapshotStore
 {
     private static TreeManifest Tracked(DirectoryIndex tree) => new(tree.Items.Values.Where(i => i.Policy == EntryPolicy.Track)
         .Select(i => i.Entry).ToArray(), true);
-    public MergePlan PlanMerge(GenerationId baseline, GenerationId ours, GenerationId theirs, MergeRules rules)
-    {
-        using var access = Enter();
-        return Plan(baseline, Load(baseline), LoadAvailable(ours), LoadAvailable(theirs), rules);
-    }
 
     public MergePlan PlanMerge(GenerationId ours, GenerationId theirs, MergeRules rules)
     {
         using var access = Enter();
-        var baseline = MergeBase(ours, theirs, default);
-        return Plan(baseline, Load(baseline), LoadAvailable(ours), LoadAvailable(theirs), rules);
-    }
-
-    private MergePlan Plan(GenerationId baseline, DirectoryIndex original, DirectoryIndex ours, DirectoryIndex theirs, MergeRules rules, CancellationToken ct = default)
-    {
-        var plan = PlanNames(original, ours, theirs, rules, ct);
-        return GuardMerge(plan, rules, original, ours, theirs, File.Exists(ExpiredPath(baseline)), ct);
+        var left = MergeRoot(ours, default);
+        var right = MergeRoot(theirs, default);
+        return PlanDelta(MergeBase(left, right, default), left, right, rules, default).Plan;
     }
 
     /// <summary>Publishes the latest completed checkpoint. A stale expectation always fails, even with merge rules.</summary>
@@ -38,17 +28,12 @@ public sealed partial class SnapshotStore
             if (observed != expected) return new(false, observed);
             var candidate = ws.Current;
             MergePlan? plan = null;
-            if (ws.Base != observed && ws.Current != observed && merge != null)
+            if (ws.Current != observed && merge != null)
             {
-                var baseline = MergeBase(ws.Current, observed, ct);
-                var original = Load(baseline);
-                var ours = LoadAvailable(ws.Current);
-                var theirs = LoadAvailable(observed);
-                plan = Plan(baseline, original, ours, theirs, merge, ct);
-                if (plan.HasConflicts) return new(false, observed, plan);
-                candidate = GenerationId.New();
-                var rejected = BuildMerge(candidate, ws.Current, observed, plan, merge, original, ours, theirs, ct);
-                if (rejected != null) return new(false, observed, rejected);
+                var result = MergePair(MergeRoot(ws.Current, ct), MergeRoot(observed, ct), merge, ct);
+                plan = result.Plan;
+                if (!result.Published) return new(false, observed, plan);
+                candidate = result.Head;
             }
             // Never execute an external content merger or copy a tree while holding a branch lock.
             using var guard = LockBranch(branch, ct);
@@ -74,11 +59,16 @@ public sealed partial class SnapshotStore
         {
             ws.CheckOpen(ct);
             using var access = Enter(ct);
-            var original = Load(ws.Base);
-            var theirs = LoadAvailable(newer);
+            var right = MergeRoot(newer, ct);
             var undo = ws.Capture(ct);
-            var mine = undo.Index;
-            var plan = MergePlanner.Plan(original.Tree(), mine.Tree(), theirs.Tree(), new());
+            var left = MergeRoot(undo.Report.Id, ct);
+            // Apply to actual on-disk names, including both sides of a move. Take the live
+            // metadata from the checkpoint to verify identities and timestamps before removal.
+            var delta = PlanDelta(MergeBase(left, right, ct), left, right, new(), ct, normalizeMoves: false);
+            var mine = new DirectoryIndex();
+            foreach (var path in delta.Before.Keys) mine.Set(path, undo.Index.Items[path]);
+            var theirs = delta.Theirs;
+            var plan = delta.Plan;
             var conflicts = plan.Entries.Where(e => e.Strategy == MergeStrategy.Conflict).Select(e => e.RelativePath).ToArray();
             var target = new DirectoryIndex();
             foreach (var i in mine.Items.Values) target.Set(i.Path, i);

@@ -13,8 +13,8 @@ namespace Starry.Store;
 [JsonSerializable(typeof(ExtentBinding))]
 [JsonSerializable(typeof(CompactWorkspace.Draft))]
 [JsonSerializable(typeof(LocalBackupSnapshot))]
-[JsonSerializable(typeof(PoolRestartKey))]
-[JsonSerializable(typeof(WarmPool.RestartDocument))]
+[JsonSerializable(typeof(SlotRecord))]
+[JsonSerializable(typeof(EvidenceRecord))]
 [JsonSerializable(typeof(RotationState))]
 internal partial class StoreJsonContext : JsonSerializerContext
 {

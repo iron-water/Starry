@@ -98,7 +98,7 @@ internal static class MergeSessionChecks
         Check(session.Conflicts.Count == 5 && session.Conflicts.All(c => !string.IsNullOrEmpty(c.Detail)) &&
             session.Conflicts.Single(c => c.RelativePath == "delmod.txt") is { Ours: null, Theirs: not null },
             "conflicts carry the planner detail and both sides");
-        var reference = store.PlanMerge(seed, mainHead, featureHead, new MergeRules());
+        var reference = store.PlanMerge(mainHead, featureHead, new MergeRules());
         Check(reference.Entries.Count == session.Plan.Entries.Count &&
             reference.Entries.Zip(session.Plan.Entries).All(p =>
                 p.First.RelativePath == p.Second.RelativePath && p.First.Strategy == p.Second.Strategy && p.First.Detail == p.Second.Detail),
@@ -144,10 +144,8 @@ internal static class MergeSessionChecks
         {
             Resolutions = [.. exported.Resolutions, new MergeSessionResolution("same.txt", MergeSessionAction.Ours)],
         }), "a resolution for a path that is not a conflict is rejected");
-        Rejects<InvalidDataException>(() => MergeSession.Restore(store, exported with
-        {
-            Baseline = mainHead,
-        }), "a state bound to another merge base is rejected");
+        Check(typeof(MergeSessionState).GetProperty("Baseline") == null,
+            "a restored session derives its merge base from the two observed heads");
         Rejects<InvalidDataException>(() => MergeSession.Restore(store, exported with
         {
             Resolutions = [new MergeSessionResolution("both.txt", MergeSessionAction.Theirs), new MergeSessionResolution("BOTH.txt", MergeSessionAction.Ours)],
@@ -213,7 +211,7 @@ internal static class MergeSessionChecks
         referenceRules.Add("conflict.txt", MergeStrategy.ContentMerge);
         referenceRules.MaxContentBytes = 32;
         referenceRules.ContentMerger = _ => throw new Exception("planning never invokes the merger");
-        Check(content.Store.PlanMerge(content.Seed, content.Head, content.Source, referenceRules).GetEntry("conflict.txt")?.Strategy ==
+        Check(content.Store.PlanMerge(content.Head, content.Source, referenceRules).GetEntry("conflict.txt")?.Strategy ==
             MergeStrategy.ContentMerge && merge.Plan.GetEntry("conflict.txt")?.Strategy == MergeStrategy.ContentMerge,
             "a content-merge rule classifies exactly like PlanMerge");
         var declined = merge.Apply(_ => MergeOutput.Conflict);

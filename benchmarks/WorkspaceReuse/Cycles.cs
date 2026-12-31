@@ -3,23 +3,21 @@ using System.Globalization;
 using Starry;
 using Starry.Store;
 
-namespace WorkspaceReuse;
+namespace SlotBenchmarks;
 
-// No WarmAsync, deferred deletes or discarded samples. Each case gets the same immutable seed, a fresh
-// store handle, a new branch and an empty pool. Charge the last idle tree's deletion to its own case.
+// Each route starts at the same immutable seed in its own slot pool.
 internal static class Cycles
 {
-    private const string Header = "round,route,mode,files,bytes,dirty,cycles,hits,rejected,built,first_ms,next_avg_ms," +
-        "edit_ms,release_ms,dispose_ms,work_ms,verify_ms,wall_ms,repaired,removed,retained,rescans,release_scan_ms,release_scan_hash_bytes," +
-        "bind_records,bind_fallback,incremental,checkpoint_hashed,park_ms,unpark_ms,rebind_ms,binding_ms,repair_verify_ms,repair_verify_bytes,verified";
+    private const string Header = "round,route,mode,files,bytes,dirty,cycles,hits,first_ms,next_avg_ms," +
+        "edit_ms,release_ms,verify_ms,wall_ms,incremental,checkpoint_hashed,verified";
 
     internal static async Task<int> RunAsync(string[] args)
     {
         if (args.Length == 0 || args.Length % 2 == 0) throw new ArgumentException(
             "--cycles <ReFS parent> [--files 10000] [--bytes 1024] [--dirty 10] [--count 5] [--rounds 3] " +
-            "[--modes discard,publish,namespace,rename,clean] [--routes cold,explicit,reuse,auto,fixed] [--out results.csv]");
+            "[--modes discard,publish,namespace,rename,clean] [--routes cold,slot] [--out results.csv]");
         int files = 10_000, bytes = 1024, dirty = 10, count = 5, rounds = 3;
-        string[] routes = ["cold", "explicit", "reuse"], modes = ["discard", "publish", "namespace"];
+        string[] routes = ["cold", "slot"], modes = ["discard", "publish", "namespace"];
         string? output = null;
         for (int i = 1; i < args.Length; i += 2)
         {
@@ -38,7 +36,7 @@ internal static class Cycles
             }
         }
         if (files < 1 || dirty < 1 || dirty > files || count < 2 || rounds < 1 || bytes < 8 ||
-            routes.Any(r => r is not ("cold" or "explicit" or "reuse" or "auto" or "fixed")) ||
+            routes.Any(r => r is not ("cold" or "slot")) ||
             modes.Any(m => m is not ("discard" or "publish" or "namespace" or "rename" or "clean")))
             throw new ArgumentException("Invalid cycle settings");
         if (modes.Length > 1 && modes.Contains("rename")) throw new ArgumentException("Run rename separately: its fixture has one additional directory level.");
@@ -88,100 +86,43 @@ internal static class Cycles
     private static async Task<string> RunCase(SnapshotStore store, SnapshotStore oracle, string path, string branch,
         string route, string mode, int count, int dirty, byte[] payload)
     {
-        double first = 0, next = 0, edit = 0, release = 0, verify = 0, scan = 0;
-        int rejected = 0;
-        double park = 0, unpark = 0, rebind = 0, binding = 0, repairCheck = 0;
-        long repairBytes = 0;
-        long hashed = 0, bindRecords = 0, checkpointHashed = 0;
-        int incremental = 0;
-        var fallbacks = new List<string>();
+        double first = 0, next = 0, edit = 0, release = 0, verify = 0;
+        int hits = 0, incremental = 0;
+        long checkpointHashed = 0;
         var watch = Stopwatch.StartNew();
-        var options = new WarmPoolOptions { Capacity = 1, AutoRefill = route == "auto" };
-        using var pool = route switch
-        {
-            "cold" => null,
-            "reuse" or "fixed" => store.EnableWorkspaceReuse(branch, options),
-            _ => new WarmPool(store, branch, options)
-        };
-        Workspace? handedOff = null;
+        await using var pool = new SlotPool(store, Path.Combine(path, branch), 1);
         for (int cycle = 0; cycle < count; cycle++)
         {
+            var head = oracle.Head(branch);
             var timer = Stopwatch.StartNew();
-            using var lease = route is "explicit" or "auto" ? await pool!.RentAsync(path) : null;
-            using var ws = handedOff ?? lease?.Workspace ?? store.Fork(branch, path);
-            handedOff = null;
+            await using var lease = await pool.BorrowAsync(head, new("cycles", ""), requireClean: route == "cold");
             if (cycle == 0) first = timer.Elapsed.TotalMilliseconds;
             else next += timer.Elapsed.TotalMilliseconds;
+            if (!lease.IsClean) hits++;
             timer.Restart();
-            if (ws.Current != oracle.Head(branch) || ws.Base != ws.Current ||
-                StoreVerification.DiskRoot(path) != oracle.Manifest(ws.Current).RootHash)
+            if (lease.Current != head || StoreVerification.DiskRoot(lease.Root) != oracle.Manifest(head).RootHash)
                 throw new InvalidDataException($"{route}/{mode} tree mismatch at cycle {cycle}");
             verify += timer.Elapsed.TotalMilliseconds;
             timer.Restart();
-            // The final cycle is a real consumer of the last returned tree, not an uncharged extra probe.
             if (cycle < count - 1 && mode != "clean")
             {
-                Edit(path, mode, dirty, payload, cycle);
-                var saved = ws.Checkpoint();
+                Edit(lease.Root, mode, dirty, payload, cycle);
+                lease.Capture();
+                var saved = lease.LastCheckpoint!;
                 if (saved.Incremental) incremental++;
                 checkpointHashed += saved.HashedFiles;
                 if (saved.ChangedPaths < 1 || (mode is "publish" or "discard" && saved.ChangedPaths != dirty) ||
-                    (mode == "publish" && !store.Publish(ws, branch, ws.Base).Published))
+                    (mode == "publish" && !store.TryUpdateRef(new(branch), head, saved.Id)))
                     throw new InvalidDataException("Missing checkpoint or publish");
             }
             edit += timer.Elapsed.TotalMilliseconds;
-            foreach (var phase in store.TakeTimings())
-            {
-                if (phase.Phase == StorePhase.MoveFromPool) unpark += phase.WallTime.TotalMilliseconds;
-                if (phase.Phase == StorePhase.BindRecycled) rebind += phase.WallTime.TotalMilliseconds;
-                if (phase.Phase == StorePhase.WriteBinding) binding += phase.WallTime.TotalMilliseconds;
-                if (phase.Phase != StorePhase.BindFork) continue;
-                bindRecords += phase.JournalRecords;
-                if (phase.LastFallbackReason is { } reason) fallbacks.Add(reason.Replace(',', ';').ReplaceLineEndings(" "));
-            }
             timer.Restart();
-            if (route == "fixed" && cycle < count - 1)
-            {
-                // One indivisible operation: charge both cleanup and re-issue to the next delivery.
-                handedOff = ws.Refork();
-                next += timer.Elapsed.TotalMilliseconds;
-            }
-            else
-            {
-                if (route == "fixed") pool!.Dispose(); // Last task pays synchronous permanent removal.
-                if (route == "explicit") { if (!lease!.ReturnForReuse()) rejected++; }
-                else ws.Destroy();
-                release += timer.Elapsed.TotalMilliseconds;
-                if (Directory.Exists(path)) throw new IOException("Synchronous release left a workspace");
-            }
-            foreach (var phase in store.TakeTimings())
-            {
-                if (phase.Phase == StorePhase.MoveToPool) park += phase.WallTime.TotalMilliseconds;
-                if (phase.Phase == StorePhase.BindRecycled) rebind += phase.WallTime.TotalMilliseconds;
-                if (phase.Phase == StorePhase.WriteBinding) binding += phase.WallTime.TotalMilliseconds;
-                if (phase.Phase == StorePhase.RepairVerification)
-                {
-                    repairCheck += phase.WallTime.TotalMilliseconds;
-                    repairBytes += phase.HashedBytes;
-                }
-                if (phase.Phase != StorePhase.Scan) continue;
-                scan += phase.WallTime.TotalMilliseconds;
-                hashed += phase.HashedBytes;
-            }
+            await lease.DisposeAsync();
+            release += timer.Elapsed.TotalMilliseconds;
         }
-        var close = Stopwatch.StartNew();
-        pool?.Dispose();
-        double dispose = close.Elapsed.TotalMilliseconds;
-        double wall = watch.Elapsed.TotalMilliseconds;
-        var s = pool?.Snapshot() ?? default;
-        if (Directory.Exists(store.Root + ".warm") && Directory.EnumerateDirectories(store.Root + ".warm").Any())
-            throw new IOException("Private entries remain after final disposal");
         string Ms(double v) => v.ToString("F3", CultureInfo.InvariantCulture);
-        return $"{s.Adopted + s.Reforked},{rejected + s.RecycleMisses},{s.Built},{Ms(first)},{Ms(next / (count - 1))}," +
-            $"{Ms(edit)},{Ms(release)},{Ms(dispose)},{Ms(wall - verify)},{Ms(verify)},{Ms(wall)}," +
-            $"{s.RepairedFiles},{s.RemovedFiles},{s.RetainedFiles},{s.RescannedDirectories},{Ms(scan)},{hashed}," +
-            $"{bindRecords},{string.Join('|', fallbacks)},{incremental},{checkpointHashed},{Ms(park)},{Ms(unpark)}," +
-            $"{Ms(rebind)},{Ms(binding)},{Ms(repairCheck)},{repairBytes},True";
+        return $"{hits},{Ms(first)},{Ms(next / (count - 1))},{Ms(edit)},{Ms(release)},{Ms(verify)}," +
+            $"{Ms(watch.Elapsed.TotalMilliseconds)},{incremental},{checkpointHashed},True";
     }
 
     private static void Edit(string path, string mode, int dirty, byte[] payload, int cycle)

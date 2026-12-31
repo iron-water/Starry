@@ -89,8 +89,7 @@ internal static class MoveChecks
         if (store.GetLogicalId(owner, "block") is not Guid original || store.GetLogicalId(tip, "moved") != original ||
             store.GetLogicalId(tip, "block") == original) throw new Exception("Renamed and recreated files share identity.");
         Console.WriteLine("PASS a renamed file retains its identity while an identical replacement gets a new one");
-        using var fork = store.ForkDeferred(tip, Path.Combine(root, "shared-fork"), new() { BatchSize = 1 });
-        fork.WaitForReadyAsync().GetAwaiter().GetResult();
+        using var fork = store.Fork(tip, Path.Combine(root, "shared-fork"));
         var state = Path.Combine(store.Root, "generations", owner.Value, "rotation", "state.json");
         using var json = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(state));
         if (json.RootElement.GetProperty("Files").GetProperty("block").GetProperty("Uses").GetInt64() != 2 ||

@@ -54,7 +54,7 @@ public sealed record MergeSessionResolution(string Path, MergeSessionAction Acti
 public sealed record MergeSessionState
 {
     /// <summary>Highest state version this build writes and reads.</summary>
-    public const int CurrentVersion = 1;
+    public const int CurrentVersion = 2;
 
     /// <summary>State format version this record was written with.</summary>
     public int Version { get; init; } = CurrentVersion;
@@ -70,9 +70,6 @@ public sealed record MergeSessionState
 
     /// <summary>Source tip the session was opened at; every operation re-verifies it.</summary>
     public GenerationId SourceHead { get; init; }
-
-    /// <summary>Merge base the session planned against; a restore rejects a state that disagrees with it.</summary>
-    public GenerationId Baseline { get; init; }
 
     /// <summary>Declarative path rules in matching order.</summary>
     public MergeRule[] Rules { get; init; } = [];
@@ -220,8 +217,6 @@ public sealed class MergeSession
         var resolutions = new Dictionary<string, MergeSessionResolution>(MergePlanner.PathComparer);
         foreach (var resolution in state.Resolutions) resolutions.Add(resolution.Path, Copy(resolution));
         var view = store.PlanMergeSession(state.Source, state.Destination, state.Head, state.SourceHead, rules, resolutions, ct);
-        if (view.Baseline != state.Baseline)
-            throw new InvalidDataException("Merge session baseline does not match the recorded baseline.");
         return new MergeSession(store, state.Source, state.Destination, state.Head, state.SourceHead, rules, resolutions, view);
     }
 
@@ -340,7 +335,6 @@ public sealed class MergeSession
             Destination = destination,
             Head = head,
             SourceHead = sourceHead,
-            Baseline = view.Baseline,
             Rules = [.. rules.Rules],
             MaxContentBytes = rules.MaxContentBytes,
             AuditMetadata = rules.AuditMetadata,
@@ -442,7 +436,6 @@ public sealed class MergeSession
             throw new InvalidDataException("Merge session state must name both branches.");
         _ = state.Head.Key;
         _ = state.SourceHead.Key;
-        _ = state.Baseline.Key;
         if (state.MaxContentBytes < 0) throw new InvalidDataException("Merge session MaxContentBytes must not be negative.");
         _ = CommitMetadata.Stored(state.AuditMetadata);
         if (state.Rules is null || state.Rules.Any(r => r is null)) throw new InvalidDataException("Invalid merge session rules.");

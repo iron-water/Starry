@@ -108,31 +108,25 @@ internal static class Workload
         double coldMs = timer.Elapsed.TotalMilliseconds;
         using var coldGuard = cold;
 
-        // 6. Reuse prime: register the capacity-1 pool, fork cold, return the tree to the pool.
+        // 6. Prime one projection, then time reacquisition at the same state.
         timer.Restart();
-        var pool = store.EnableWorkspaceReuse("run");
-        var baseline = pool.Snapshot();
-        var prime = store.Fork("run", reuseDir);
-        prime.Destroy();
+        await using var pool = new SlotPool(store, reuseDir, 1);
+        var key = new SlotKey("store-scale", "");
+        var prime = await pool.BorrowAsync(head, key);
+        await prime.DisposeAsync();
         double reusePrimeMs = timer.Elapsed.TotalMilliseconds;
-        using var poolGuard = pool;
 
-        // 7. Reuse acquisition: a warm hit when the returned tree was recycled, otherwise a cold fallback.
+        // 7. Count a hit only if the same physical tree actually survived.
         timer.Restart();
-        var reused = store.Fork("run", reuseDir);
+        await using var reused = await pool.BorrowAsync(head, key);
         double reuseMs = timer.Elapsed.TotalMilliseconds;
-        using var reusedGuard = reused;
-        var counters = pool.Snapshot();
-        long adopted = counters.Adopted - baseline.Adopted;
-        long recycled = counters.Recycled - baseline.Recycled;
-        long recycleMisses = counters.RecycleMisses - baseline.RecycleMisses;
-        long coldRents = counters.ColdRents - baseline.ColdRents;
-        bool reuseHit = adopted > 0;
+        bool reuseHit = !reused.IsClean && reused.SlotId == prime.SlotId;
+        long adopted = reuseHit ? 1 : 0, recycled = adopted, recycleMisses = 1 - adopted, coldRents = 2 - adopted;
 
         // Independent verification. Excluded from every operation segment and reported as verify_ms.
         timer.Restart();
         string contentDigest = Verify(store, seed, head, sourceRoot, meta, logicalBytes, changedIndex, changedPayload, diff,
-            cold, coldDir, reused, reuseDir);
+            cold, coldDir, reused, reused.Root);
         double verifyMs = timer.Elapsed.TotalMilliseconds;
 
         // 8. Background release of the cold materialization, in its own columns.
@@ -151,8 +145,10 @@ internal static class Workload
 
         // 9. Cleanup of the reuse workspace, its pool and the logical session.
         timer.Restart();
-        reused.Destroy();
-        pool.Dispose();
+        await reused.DisposeAsync();
+        await pool.DisposeAsync();
+        store.ForgetWorkspace(reused.Root);
+        Trees.DeleteDirectory(reuseDir);
         session.Dispose();
         double cleanupMs = timer.Elapsed.TotalMilliseconds;
         if (Directory.Exists(reuseDir)) throw new IOException($"Round {round}: reuse directory survived cleanup.");
@@ -166,7 +162,7 @@ internal static class Workload
 
     private static string Verify(SnapshotStore store, GenerationId seed, GenerationId head, string sourceRoot, Metadata meta,
         long logicalBytes, int changedIndex, byte[] changedPayload, IReadOnlyList<TreeChange> diff,
-        Workspace cold, string coldDir, Workspace reused, string reuseDir)
+        Workspace cold, string coldDir, SlotLease reused, string reuseDir)
     {
         int files = meta.Files, dirs = meta.Dirs;
         string changedPath = meta.ChangedPath;
@@ -225,10 +221,11 @@ internal static class Workload
         }
 
         // 5. Both materialized trees reproduce the head generation byte for byte.
-        foreach (var (workspace, directory, kind) in new[] { (cold, coldDir, "cold"), (reused, reuseDir, "reused") })
+        foreach (var (generation, path, directory, kind) in new[]
+            { (cold.Current, cold.Root, coldDir, "cold"), (reused.Current, reused.Root, reuseDir, "reused") })
         {
-            if (workspace.Base != head || workspace.Current != head ||
-                !string.Equals(workspace.Root, Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)), StringComparison.Ordinal))
+            if (generation != head || cold.Base != head ||
+                !string.Equals(path, Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)), StringComparison.Ordinal))
                 throw new InvalidDataException($"The {kind} workspace is bound to the wrong generation or directory.");
             var live = Trees.CaptureManifest(directory, hashContents: true);
             if (live.RootHash != headManifest.RootHash || live.FileCount != files || live.DirectoryCount != dirs ||

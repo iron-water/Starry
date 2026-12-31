@@ -10,8 +10,7 @@ internal static class JournalDefaultsChecks
         var defaults = new StoreOptions();
         var disabled = defaults with { UseJournalNames = false };
         Check(defaults.UseJournalNames && !disabled.UseJournalNames, "Store preference and opt-out");
-        Check(!new SyncTracker().UseJournalNames && !new ConflictWatchOptions().UseJournalNames,
-            "mirror and conflict tracking stay opt-in");
+        Check(!new SyncTracker().UseJournalNames, "mirror name tracking stays opt-in");
         if (!native || !OperatingSystem.IsWindows()) return;
 
         using var identity = WindowsIdentity.GetCurrent();

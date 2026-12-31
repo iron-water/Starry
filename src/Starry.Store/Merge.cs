@@ -8,8 +8,8 @@ namespace Starry.Store;
 
 /// <summary>
 /// Resolution for one path of a three-way merge. <see cref="Ours"/> and <see cref="Theirs"/> name the side whose
-/// entry wins, so a winning side that is absent deletes the path. A path that neither side changed reports
-/// <see cref="Ours"/> as well: unchanged paths are planned explicitly, never inferred from a missing entry.
+/// entry wins, so a winning side that is absent deletes the path. Unchanged ancestor entries in the
+/// affected namespace report <see cref="Ours"/>. Paths outside the plan are inherited unchanged.
 /// <see cref="LastWriterWins"/>, <see cref="ContentMerge"/>, <see cref="Regenerate"/> and <see cref="Conflict"/> are
 /// the rule inputs; the planner resolves <see cref="LastWriterWins"/> into one of the two sides and emits the other
 /// three when the merge needs work beyond copying an entry.
@@ -176,7 +176,7 @@ public sealed class MergePlan
         ContentMergeCount = contentMerges;
     }
 
-    /// <summary>Every path of base, ours and theirs in ordinal order, so a parent always precedes its children.</summary>
+    /// <summary>Affected paths and their ancestors in ordinal order, with parents before children.</summary>
     public IReadOnlyList<MergePlanEntry> Entries { get; }
 
     /// <summary>Entries that are not a plain no-op, in the same order as <see cref="Entries"/>.</summary>
@@ -214,8 +214,6 @@ public sealed class MergePlan
 internal static class MergePlanner
 {
     internal static StringComparer PathComparer { get; } = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-
-    internal static StringComparison PathComparison { get; } = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     /// <summary>
     /// Classifies every path of base, ours and theirs. Both sides changed the same regular file into different
@@ -286,27 +284,7 @@ internal static class MergePlanner
 
     /// <summary>True when both sides have the same entry, or both are absent.</summary>
     internal static bool Agrees(TreeEntry? left, TreeEntry? right) =>
-        left is null ? right is null : right is not null && Equivalent(left, right);
-
-    /// <summary>
-    /// Compares two entries of one path. Directory content lives in separate child entries, and file identities are
-    /// volume specific, so neither participates. Content hashes win over timestamps whenever both sides have one.
-    /// </summary>
-    internal static bool Equivalent(TreeEntry left, TreeEntry right)
-    {
-        if (left.Kind != right.Kind) return false;
-        switch (left.Kind)
-        {
-            case EntryKind.Directory:
-                return true;
-            case EntryKind.FileLink or EntryKind.DirectoryLink or EntryKind.Junction:
-                return left.InternalAbsolute == right.InternalAbsolute && string.Equals(left.LinkTarget, right.LinkTarget, PathComparison);
-            default:
-                if (left.Sha256 is { } leftHash && right.Sha256 is { } rightHash)
-                    return left.Length == right.Length && left.ExecuteBits == right.ExecuteBits && string.Equals(leftHash, rightHash, StringComparison.OrdinalIgnoreCase);
-                return left.Length == right.Length && left.LastWriteUtcTicks == right.LastWriteUtcTicks && left.ExecuteBits == right.ExecuteBits;
-        }
-    }
+        left is null ? right is null : left.SameContent(right);
 
     private static MergeStrategy Decide(TreeEntry? baseline, TreeEntry? ours, TreeEntry? theirs, MergeStrategy? rule,
         bool contentMergeAvailable, out string? detail)
@@ -366,6 +344,12 @@ internal static class MergePlanner
                 if (ours.Kind != EntryKind.File || baseline is { Kind: not EntryKind.File })
                 {
                     detail = "Only regular files can be content-merged.";
+                    return MergeStrategy.Conflict;
+                }
+                if (baseline != null && ours.ExecuteBits != theirs.ExecuteBits &&
+                    ours.ExecuteBits != baseline.ExecuteBits && theirs.ExecuteBits != baseline.ExecuteBits)
+                {
+                    detail = "Both sides changed the executable mode differently.";
                     return MergeStrategy.Conflict;
                 }
                 if (!contentMergeAvailable)

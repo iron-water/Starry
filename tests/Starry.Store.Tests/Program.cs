@@ -1,17 +1,53 @@
 using Starry;
 using Starry.Store;
 
+if (args is ["--slot-crash", var crashRoot])
+{
+    await SlotChecks.CrashChild(crashRoot);
+    return;
+}
+
 bool btrfs = args is ["--btrfs", _] && OperatingSystem.IsLinux();
 string parent = args switch
 {
-    [] or ["--state"] => Path.GetTempPath(),
+    [] or ["--state"] or ["--compose"] or ["--slots"] or ["--slot-suite"] or ["--slot-wiring"] => Path.GetTempPath(),
     ["--btrfs", var mount] when btrfs && Directory.Exists(mount) && Trees.Probe(mount).Has(VolumeFeatures.TreeSnapshot) => mount,
-    ["--refs", var volume] when Trees.Probe(volume).SupportsBlockCloning => volume,
-    _ => throw new ArgumentException("Usage: Starry.Store.Tests [--state | --btrfs <btrfs directory> | --refs <ReFS directory>]")
+    ["--refs" or "--slot-refs", var volume] when Trees.Probe(volume).SupportsBlockCloning => volume,
+    _ => throw new ArgumentException("Usage: Starry.Store.Tests [--state | --compose | --slots | --slot-suite | --slot-wiring | --slot-refs <ReFS directory> | --btrfs <btrfs directory> | --refs <ReFS directory>]")
 };
 string root = Directory.CreateDirectory(Path.Combine(parent, "ff-history-" + Guid.NewGuid().ToString("N"))).FullName;
 try
 {
+    if (args is ["--compose"])
+    {
+        ComposeChecks.Run(Path.Combine(root, "compose"));
+        return;
+    }
+    if (args is ["--slot-refs", _])
+    {
+        await SlotChecks.Sequential(Path.Combine(root, "sequential"), native: true);
+        return;
+    }
+    if (args is ["--slot-wiring"])
+    {
+        JournalDefaultsChecks.Run(Path.Combine(root, "journal-defaults"), false);
+        if (OperatingSystem.IsWindows())
+        {
+            SessionConcurrencyChecks.Run(Path.Combine(root, "session-concurrency"));
+            DaemonPublishChecks.Run(Path.Combine(root, "daemon-publish"));
+        }
+        LogicalWorkspaceChecks.Run(Path.Combine(root, "logical"), false);
+        RangeChecks.Run(Path.Combine(root, "ranges"), false);
+        MoveChecks.Run(Path.Combine(root, "moves"), false);
+        StoreDiagnosticsChecks.Run(Path.Combine(root, "diagnostics"));
+        StoreCases.Run(root);
+        return;
+    }
+    if (args is ["--slots"] or ["--slot-suite"])
+    {
+        await SlotChecks.Run(Path.Combine(root, "slots"), exhaustive: args[0] == "--slot-suite");
+        return;
+    }
     if (args is ["--state"])
     {
         StateChecks.Run(Path.Combine(root, "state"));
@@ -25,10 +61,10 @@ try
     // This must precede every store open: it checks the named-journal cache before and after opt-in.
     JournalDefaultsChecks.Run(Path.Combine(root, "journal-defaults"), args is ["--refs", _]);
     BtrfsStoreChecks.Run(Path.Combine(root, "btrfs-store"), required: btrfs);
+    await SlotChecks.Run(Path.Combine(root, "slots"), native: args is ["--refs", _]);
     if (btrfs)
     {
         CrossLineageChecks.Run(Path.Combine(root, "btrfs-cross-lineage"));
-        DeclaredExecutionChecks.Run(Path.Combine(root, "btrfs-declared"));
         return;
     }
     if (OperatingSystem.IsWindows())
@@ -36,9 +72,7 @@ try
         SessionConcurrencyChecks.Run(Path.Combine(root, "session-concurrency"));
         DaemonPublishChecks.Run(Path.Combine(root, "daemon-publish"));
     }
-    await PoolBudgetChecks.Run(Path.Combine(root, "pool-budget"), args.Length > 0);
     CrossLineageChecks.Run(Path.Combine(root, "cross-lineage"));
-    DeclaredExecutionChecks.Run(Path.Combine(root, "declared"));
 
     if (args.Length > 0 && OperatingSystem.IsWindows())
     {
@@ -46,6 +80,7 @@ try
         DaemonChecks.Run(Path.Combine(root, "daemon"));
     }
     StateChecks.Run(Path.Combine(root, "state"));
+    ComposeChecks.Run(Path.Combine(root, "compose"));
     EngineChecks.Run(Path.Combine(root, "engine"));
     CompactConcurrencyChecks.Run(Path.Combine(root, "compact-concurrency"));
     CompactStructureChecks.Run(Path.Combine(root, "compact-structure"));
@@ -58,7 +93,6 @@ try
     CommitMetadataChecks.Run(Path.Combine(root, "metadata"));
     DeltaCompareChecks.Run(Path.Combine(root, "compare"));
     WorkspaceBatchChecks.Run(Path.Combine(root, "batch"));
-    await WarmReuseChecks.Run(Path.Combine(root, "warm-reuse"), args.Length > 0);
     BackupReuseChecks.Run(Path.Combine(root, "backup-reuse"));
     await BudgetChecks.Run(Path.Combine(root, "budget"), args.Length > 0);
     SmallPackChecks.Run(Path.Combine(root, "pack"));
@@ -81,15 +115,11 @@ try
     ParityChecks.Run(Path.Combine(root, "parity"), args.Length > 0);
     ForkMetadataChecks.Run(Path.Combine(root, "fork-metadata"), args.Length > 0);
     await ReclaimChecks.Run(Path.Combine(root, "retire"), args.Length > 0);
-    await WarmReturnChecks.Run(Path.Combine(root, "warm-return"), args.Length > 0);
-    WorkspaceReuseChecks.Run(Path.Combine(root, "workspace-reuse"), args.Length > 0);
     SmallFileChecks.Run(Path.Combine(root, "shared-files"), args.Length > 0);
-    await DeferredChecks.Run(Path.Combine(root, "deferred"), args.Length > 0);
     HistoryChecks.Run(Path.Combine(root, "history"));
     MergeChecks.Run(Path.Combine(root, "streaming"));
     MoveChecks.Run(Path.Combine(root, "moves"), args.Length > 0);
     DirectoryDeltaChecks.Run(Path.Combine(root, "directory-delta"), args.Length > 0);
-    await WarmAdvanceChecks.Run(Path.Combine(root, "warm-advance"));
     StoreCases.Run(root);
     TimingChecks.Run(Path.Combine(root, "timings"), args.Length > 0);
     BatchCaptureChecks.Run(root, args.Length > 0);
@@ -176,35 +206,6 @@ try
         }
         Assert(Directory.EnumerateFiles(Path.Combine(store.Root, "generations", rotation.Value, "rotation"), "*.replica").Any(),
             "generation rotates eligible blocks at low threshold");
-    }
-    using (var pool = new WarmPool(store, "master", new() { Capacity = 1 }))
-    {
-        var warm = await pool.WarmAsync();
-        Assert(warm.Ready == 1, "prepare a workspace");
-        using var rented = await pool.RentAsync(Dir("rented"));
-        Assert(rented.FromWarmPool && File.Exists(Path.Combine(rented.Destination, "a")), "rent prebuilt workspace");
-        File.AppendAllText(Path.Combine(rented.Destination, "a"), "warm");
-        var warmCheckpoint = rented.Workspace.Checkpoint();
-        Assert(warmCheckpoint.ChangedPaths == 1 && (args.Length == 0 || warmCheckpoint is { Incremental: true, HashedFiles: 1 }),
-            "renamed warm fork tracks the modified file");
-        rented.Workspace.Destroy();
-        Assert(!Directory.Exists(rented.Destination), "adopted workspace is owned");
-    }
-    using (var watch = ConflictWatch.Open(new() { RescanInterval = TimeSpan.FromMilliseconds(1) }))
-    {
-        watch.Add(x.Root, "one").Add(y.Root, "two");
-        var baseline = watch.Poll();
-        if (args.Length > 0) Assert(baseline.Fallbacks.Count == 0, "watch subscribes to USN before first scan");
-        string first = Path.Combine(x.Root, "b");
-        var stamp = File.GetLastWriteTimeUtc(first);
-        File.WriteAllText(first, "other");
-        File.SetLastWriteTimeUtc(first, stamp);
-        var localEdit = await watch.PollAsync(TimeSpan.FromMilliseconds(10));
-        Assert(localEdit.Changes.Any(c => c.RelativePath == "b") && !localEdit.Conflicts.Any(), "same-length and timestamp edit detected");
-        File.WriteAllText(Path.Combine(y.Root, "b"), "other remote");
-        var conflict = await watch.PollAsync(TimeSpan.FromMilliseconds(10));
-        Assert(conflict.Conflicts.Any(c => c.RelativePath == "b") && watch.Resolve("b"), "same-path conflict across polls");
-        if (args.Length > 0) Assert(conflict.Changes.All(c => !c.Rescanned), "no fallback scan for ReFS watch");
     }
     var sink = new ManifestSink(true);
     var clone = Trees.CloneDirectory(source, Dir("sink"), new() { ManifestSink = sink, Policy = p => p == "a" ? EntryPolicy.SnapshotOnly : EntryPolicy.Track });

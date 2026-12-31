@@ -23,44 +23,27 @@ internal static class Program
             {
                 if (i + 1 == args.Length || args[i] is not ("--store" or "--pipe" or "--branch" or "--capacity" or
                     "--max-pending" or "--max-bytes" or "--scheduler" or "--cold-slots" or "--copy-workers" or
-                    "--pool-slots" or "--refill" or "--refill-low" or "--refill-high" or "--refill-max-bytes" or
-                    "--refill-min-free-bytes" or "--diagnostics") || !options.TryAdd(args[i], args[i + 1])) throw Usage();
+                    "--diagnostics") || !options.TryAdd(args[i], args[i + 1])) throw Usage();
             }
             if (!options.TryGetValue("--store", out var root) || !options.TryGetValue("--pipe", out var name)) throw Usage();
             int Number(string key, int fallback) => options.TryGetValue(key, out var value)
                 ? int.Parse(value, CultureInfo.InvariantCulture) : fallback;
             long Bytes(string key, long fallback) => options.TryGetValue(key, out var value)
                 ? long.Parse(value, CultureInfo.InvariantCulture) : fallback;
-            WarmRefillBudget? budget = null;
-            if (bool.Parse(options.GetValueOrDefault("--refill", "false")))
-            {
-                var defaults = new WarmRefillBudget();
-                budget = defaults with
-                {
-                    LowWatermark = Number("--refill-low", defaults.LowWatermark),
-                    HighWatermark = Number("--refill-high", defaults.HighWatermark),
-                    MaxPoolBytes = Bytes("--refill-max-bytes", defaults.MaxPoolBytes),
-                    MinFreeBytes = Bytes("--refill-min-free-bytes", defaults.MinFreeBytes)
-                };
-                budget.Validate();
-            }
-            else if (options.Keys.Any(key => key.StartsWith("--refill-", StringComparison.Ordinal))) throw Usage();
             var scheduling = new SessionOptions(
                 options.GetValueOrDefault("--scheduler", "serial") switch
                 {
                     "serial" => false, "parallel" => true, _ => throw Usage()
                 },
-                Number("--cold-slots", 1), Number("--copy-workers", 0),
-                Number("--pool-slots", budget == null ? 1 : 2), budget);
+                Number("--cold-slots", 1), Number("--copy-workers", 0));
             var owner = PipeIdentity.Current();
             var pipes = LocalPipe.CreateAll(name, owner);
             try
             {
                 using var log = options.TryGetValue("--diagnostics", out var output) ? new SessionLog(output, root) : null;
                 using var session = new StoreSession(root, options.GetValueOrDefault("--branch", "main"), owner,
-                    Number("--capacity", 1), Number("--max-pending", 16), Bytes("--max-bytes", 8L << 30),
-                    static (SnapshotStore store, string branch, WarmPoolOptions config, out int restored) =>
-                        store.EnableRestartableReuse(branch, config, out restored), scheduling, log);
+                    Number("--capacity", 16), Number("--max-pending", 16), Bytes("--max-bytes", 8L << 30),
+                    remote: true, scheduling, log);
                 using var stop = new CancellationTokenSource();
                 void Cancel(object? sender, ConsoleCancelEventArgs e) { e.Cancel = true; stop.Cancel(); }
                 Console.CancelKeyPress += Cancel;
@@ -74,7 +57,7 @@ internal static class Program
                     }
                     Console.WriteLine("READY");
                     await Task.WhenAll(workers);
-                    session.Seal(static pool => pool.SealForRestart());
+                    session.Seal();
                     return 0;
                 }
                 finally { Console.CancelKeyPress -= Cancel; }
@@ -180,7 +163,6 @@ internal static class Program
     private static extern bool PeekNamedPipe(SafePipeHandle pipe, nint buffer, uint size, nint read, nint available, nint remaining);
 
     private static ArgumentException Usage() => new("Expected --store ROOT --pipe NAME [--branch main] " +
-        "[--capacity 1] [--max-pending 16] [--max-bytes 8589934592] [--scheduler serial|parallel] " +
-        "[--cold-slots 1|2|4] [--copy-workers 0] [--pool-slots N (default 1, 2 with refill)] [--refill false] [--refill-low 1] " +
-        "[--refill-high 16] [--refill-max-bytes 2147483648] [--refill-min-free-bytes 1073741824] [--diagnostics NEW_CSV]");
+        "[--capacity 16] [--max-pending 16] [--max-bytes 8589934592] [--scheduler serial|parallel] " +
+        "[--cold-slots 1|2|4] [--copy-workers 0] [--diagnostics NEW_CSV]");
 }

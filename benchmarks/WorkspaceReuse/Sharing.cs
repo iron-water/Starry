@@ -2,7 +2,7 @@ using System.Diagnostics;
 using Starry;
 using Starry.Store;
 
-namespace WorkspaceReuse;
+namespace SlotBenchmarks;
 
 // No pool or background cleanup. Two independent physical trees, same content distribution,
 // different names. Every route uses its own new store, both imports and complete cold forks.

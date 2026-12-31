@@ -65,10 +65,18 @@ public sealed partial class SnapshotStore
         return revised == null ? plan : new(Array.AsReadOnly(revised));
     }
 
-    private MergePlan? BuildMerge(GenerationId id, GenerationId oursId, GenerationId theirsId, MergePlan plan,
-        MergeRules rules, DirectoryIndex original, DirectoryIndex ours, DirectoryIndex theirs, CancellationToken ct)
+    private MergePlan? BuildMerge(GenerationId id, PageRoot left, GenerationId theirsId,
+        MergeInputSet input, MergeRules rules, CancellationToken ct, bool collectConflicts)
     {
-        MergePlan? rejected = null;
+        var (original, ours, theirs, before, plan) = input;
+        // All entries outside this sparse slice survive unchanged. Include them in both quotas.
+        long inheritedFiles = left.FileCount, inheritedBytes = left.LogicalBytes;
+        foreach (var item in before.Values)
+            if (item.Entry.Kind == EntryKind.File) { inheritedFiles--; inheritedBytes -= item.Entry.Length; }
+        long maxFiles = Options.MaxFiles - inheritedFiles;
+        long maxBytes = Options.MaxLogicalBytes - inheritedBytes;
+        MergePlan? rejected = plan.HasConflicts ? plan : null;
+        var declined = new Dictionary<string, string>(Trees.PathComparer);
         Stage(id, stage =>
         {
             var merged = new DirectoryIndex();
@@ -76,7 +84,7 @@ public sealed partial class SnapshotStore
             {
                 ct.ThrowIfCancellationRequested();
                 string path = entry.RelativePath;
-                if (entry.Strategy is MergeStrategy.Regenerate or MergeStrategy.ContentMerge) continue;
+                if (entry.Strategy is MergeStrategy.Regenerate or MergeStrategy.ContentMerge or MergeStrategy.Conflict) continue;
                 var side = entry.Strategy == MergeStrategy.Ours ? ours : theirs;
                 if (side.Items.TryGetValue(path, out var chosen) && chosen.Policy == EntryPolicy.Track)
                     merged.Set(chosen.Path, chosen);
@@ -88,7 +96,7 @@ public sealed partial class SnapshotStore
                     rules.Match(item.Path) != MergeStrategy.Regenerate && !merged.Items.ContainsKey(item.Path))
                     merged.Set(item.Path, item);
             }
-            if (merged.FileCount > Options.MaxFiles || merged.Bytes > Options.MaxLogicalBytes)
+            if (merged.FileCount > maxFiles || merged.Bytes > maxBytes)
                 throw new NotSupportedException("Merged tree exceeds configured store limits.");
             foreach (var e in plan.Entries.Where(e => e.Strategy == MergeStrategy.ContentMerge))
             {
@@ -107,7 +115,7 @@ public sealed partial class SnapshotStore
                 using var baseInput = e.Base == null || bytes != null ? null : ReadContent(original.Items[path]);
                 using var left = bytes == null ? ReadContent(ours.Items[path]) : null;
                 using var right = bytes == null ? ReadContent(theirs.Items[path]) : null;
-                long limit = Math.Min(rules.MaxContentBytes, Options.MaxLogicalBytes - merged.Bytes);
+                long limit = Math.Min(rules.MaxContentBytes, maxBytes - merged.Bytes);
                 using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                 MergeOutput decision;
                 string detail = "Content merger declined this path.";
@@ -130,12 +138,12 @@ public sealed partial class SnapshotStore
                 }
                 if (decision == MergeOutput.Conflict)
                 {
-                    rejected = new MergePlan(plan.Entries.Select(x => ReferenceEquals(x, e)
-                        ? e with { Strategy = MergeStrategy.Conflict, Detail = detail } : x).ToList().AsReadOnly());
-                    return null;
+                    declined.Add(path, detail);
+                    if (!collectConflicts) break;
+                    continue;
                 }
                 if (decision == MergeOutput.Delete) { File.Delete(destination); continue; }
-                if (merged.FileCount >= Options.MaxFiles) throw new NotSupportedException("Merged tree exceeds file count limit.");
+                if (merged.FileCount >= maxFiles) throw new NotSupportedException("Merged tree exceeds file count limit.");
                 if (decision != MergeOutput.Written) throw new InvalidDataException("Unknown content merge decision.");
                 // Merge session receipts use whole-file SHA-256. Verify the emitted bytes against the
                 // sealed file, deriving the manifest digest and leaf table in that same readback.
@@ -151,17 +159,28 @@ public sealed partial class SnapshotStore
                 var template = ours.Items.GetValueOrDefault(path) is { Entry.Kind: EntryKind.File } mine ? mine :
                     theirs.Items.GetValueOrDefault(path) is { Entry.Kind: EntryKind.File } other ? other :
                     new Item(new TreeEntry(path, EntryKind.File), id, FileAttributes.Normal, EntryPolicy.Track) { LogicalId = Guid.NewGuid() };
+                // A mode-only edit on one side must survive a content edit on the other.
+                var mode = e.Base != null && e.Ours?.ExecuteBits == e.Base.ExecuteBits && e.Theirs != null
+                    ? e.Theirs.Mode : template.Entry.Mode;
                 var stored = template.Entry with { RelativePath = path, FileId = null, Length = info.Length,
-                    LastWriteUtcTicks = info.LastWriteTimeUtc.Ticks, Sha256 = hashes.Digest };
+                    LastWriteUtcTicks = info.LastWriteTimeUtc.Ticks, Sha256 = hashes.Digest, Mode = mode };
                 merged.Set(path, template with { Entry = stored, Owner = id, OwnerPath = null });
             }
+            if (declined.Count != 0)
+                rejected = new MergePlan(plan.Entries.Select(e => declined.TryGetValue(e.RelativePath, out var detail)
+                    ? e with { Strategy = MergeStrategy.Conflict, Detail = detail } : e).ToList().AsReadOnly());
+            if (rejected != null) return null;
             var identities = new HashSet<Guid>();
             foreach (var item in merged.Items.Values)
                 if (!identities.Add(item.Identity)) throw new InvalidDataException("Duplicate merged identity: " + item.Path);
-            _ = merged.Tree();
-            return new Revision(id, null, 0, null, null, Options.PolicyVersion,
-                merged.Items.Values.OrderBy(i => i.Path, StringComparer.Ordinal).ToArray(), [], [oursId, theirsId], DateTime.UtcNow)
-                { Commit = rules.AuditMetadata };
+            _ = merged.Tree(); // Validate parent/child structure within the affected namespace.
+            var updates = merged.Items.Values.Where(item => !before.TryGetValue(item.Path, out var old) ||
+                item.Identity != old.Identity || !item.SameContent(old)).OrderBy(i => i.Path, StringComparer.Ordinal).ToArray();
+            var removed = before.Keys.Where(p => !merged.Items.ContainsKey(p)).Order(StringComparer.Ordinal).ToArray();
+            // Even identical content on divergent tips needs a logical join. The ordinary page
+            // writer inherits untouched leaves and recomputes the dirty directories' hashes.
+            return new Revision(id, left.Header.Id, checked(left.Header.Depth + 1), null, null, Options.PolicyVersion,
+                updates, removed, [left.Header.Id, theirsId], DateTime.UtcNow) { Commit = rules.AuditMetadata };
         }, ct);
         return rejected;
     }

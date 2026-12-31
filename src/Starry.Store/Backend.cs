@@ -27,7 +27,6 @@ public enum WorkspaceCapability
     /// get a <see cref="NotSupportedException"/> instead of a silent write into foreign references.
     /// </summary>
     PublishOwnNamespace = 1 << 7,
-    ConflictWatch = 1 << 8,
     HotRefresh = 1 << 9,
 }
 
@@ -47,8 +46,6 @@ public sealed record ForkRequest
     public string? Source { get; init; }
     /// <summary>Full clone options for backends that materialize by cloning.</summary>
     public CloneOptions? CloneOptions { get; init; }
-    /// <summary>Opt in to background completion for generation-backed forks.</summary>
-    public DeferredForkOptions? Deferred { get; init; }
 }
 
 /// <summary>Result of the checkpoint action: the generation now materialized in the workspace.</summary>
@@ -156,7 +153,7 @@ public readonly record struct WorkspaceCloneReport(string Backend, string Root, 
 
 /// <summary>
 /// Lightweight, stateless clone entry point for callers that already own the tree and its lifetime
-/// (staging, warm pools, base rotation). It takes the complete <see cref="CloneOptions"/> and returns the
+/// (staging, base rotation). It takes the complete <see cref="CloneOptions"/> and returns the
 /// complete <see cref="CloneReport"/>, including reference limit fallbacks and optional timings.
 /// </summary>
 public interface IWorkspaceCloner
@@ -245,7 +242,7 @@ public abstract class SnapshotWorkspaceBackend : IWorkspaceBackend, IWorkspaceCl
             throw new ArgumentOutOfRangeException(nameof(cloneMode), "A snapshot backend materializes with Auto or PhysicalCopy only.");
         Store = store;
         Name = name;
-        Capabilities = capabilities | WorkspaceCapability.ConflictWatch | WorkspaceCapability.HotRefresh;
+        Capabilities = capabilities | WorkspaceCapability.HotRefresh;
         var volume = Trees.Probe(store.Root);
         if (!volume.SupportsBlockCloning) Capabilities &= ~WorkspaceCapability.BlockClone;
         if (!volume.SupportsUsn) Capabilities &= ~WorkspaceCapability.Incremental;
@@ -267,13 +264,9 @@ public abstract class SnapshotWorkspaceBackend : IWorkspaceBackend, IWorkspaceCl
         // An existing tree seeds a new branch once; it is captured, never modified.
         if (request.Source is { Length: > 0 } source && !Store.TryHead(branch, out _))
             Store.Initialize(branch, source, cancellationToken);
-        var workspace = (request.Generation, request.Deferred) switch
-        {
-            ({ } id, { } options) => Store.ForkDeferred(id, request.Destination, options, cancellationToken),
-            (null, { } options) => Store.ForkDeferred(branch, request.Destination, options, cancellationToken),
-            ({ } id, null) => Store.Fork(id, request.Destination, cancellationToken),
-            _ => Store.Fork(branch, request.Destination, cancellationToken)
-        };
+        var workspace = request.Generation is { } id
+            ? Store.Fork(id, request.Destination, cancellationToken)
+            : Store.Fork(branch, request.Destination, cancellationToken);
         return ValueTask.FromResult<WorkspaceHandle>(new StoreWorkspace(this, workspace, branch));
     }
 
@@ -333,11 +326,6 @@ public abstract class SnapshotWorkspaceBackend : IWorkspaceBackend, IWorkspaceCl
         internal SnapshotWorkspaceBackend Backend { get; } = backend;
 
         internal Workspace Workspace { get; } = workspace;
-
-        public override Task EnsureMaterializedAsync(string relativePath, CancellationToken ct = default) =>
-            Workspace.EnsureMaterializedAsync(relativePath, ct);
-
-        public override ValueTask<string> GetExecutionRootAsync(CancellationToken ct = default) => Workspace.GetExecutionRootAsync(ct);
 
         internal bool Destroyed { get; private set; }
 

@@ -16,7 +16,6 @@ internal sealed class SessionTrace : IDisposable
     private readonly Verb verb;
     private readonly long sequence, connection, start = Stopwatch.GetTimestamp();
     private readonly string clientTag, side;
-    internal WarmRefillSnapshot? Refill;
     private long send, waited, work, coldWait, cold, rented, publish, served, replied;
     private string outcome = "";
     internal int InFlight;
@@ -58,10 +57,10 @@ internal sealed class SessionTrace : IDisposable
     internal void StartWork() => work = Stopwatch.GetTimestamp();
     internal void WaitingForCold() => coldWait = Stopwatch.GetTimestamp();
     internal void StartCold() => cold = Stopwatch.GetTimestamp();
-    internal void Rented(bool hit)
+    internal void Rented()
     {
         rented = Stopwatch.GetTimestamp();
-        outcome = hit ? "warm" : "cold";
+        outcome = "fork";
     }
     internal void StartPublish() => publish = Stopwatch.GetTimestamp();
     internal void ServingDone(object? response, bool failed)
@@ -69,7 +68,7 @@ internal sealed class SessionTrace : IDisposable
         served = Stopwatch.GetTimestamp();
         outcome = failed ? "error" : response switch
         {
-            bool parked when verb == Verb.Return => parked ? "reused" : "discarded",
+            bool when verb == Verb.Return => "returned",
             ReclaimReceipt r => r.Queued ? "queued" : "rejected",
             DaemonPublishResult p => p.OutcomeUnknown ? "unknown" : p.Published ? "published" : "conflict",
             _ => outcome.Length == 0 ? "ok" : outcome
@@ -93,10 +92,7 @@ internal sealed class SessionTrace : IDisposable
         log.Write(string.Join(',', side, clientTag, verb.ToString(), connection == 0 ? "" : connection, sequence == 0 ? "" : sequence,
             Stopwatch.Frequency, start, send == 0 ? "" : send, end, InFlight, result, delivery, Ms(start, send),
             side is "server" or "local" ? Ms(start, start + waited) : "", Ms(start, served), Ms(work, served), pool,
-            Ms(coldWait, cold), Ms(cold, rented), checkpoint, Ms(publish, served), Ms(served, replied), Ms(start, end),
-            Refill?.Built, Refill?.AdmittedBytes, Refill?.Unused, Refill?.Skipped, Refill?.Preempted, Refill?.Failures,
-            Refill?.Elapsed.TotalMilliseconds.ToString("F4", CultureInfo.InvariantCulture),
-            Refill?.ProcessCpu.TotalMilliseconds.ToString("F4", CultureInfo.InvariantCulture), Refill?.LastReason));
+            Ms(coldWait, cold), Ms(cold, rented), checkpoint, Ms(publish, served), Ms(served, replied), Ms(start, end)));
     }
 }
 
@@ -113,8 +109,7 @@ internal sealed class SessionLog : IDisposable
         {
             output.WriteLine("side,client_tag,verb,connection_id,connection_seq,qpc_hz,start_qpc,send_qpc,end_qpc,in_flight,outcome,delivery," +
                 "connect_ms,admission_wait_ms,server_ms,work_ms,pool_ms,cold_wait_ms,cold_ms,checkpoint_ms,publish_ms," +
-                "reply_ms,total_ms,refill_built,refill_admitted_bytes,refill_unused,refill_skipped,refill_preempted," +
-                "refill_failures,refill_total_ms,refill_cpu_ms,refill_last_reason,cpu_total_ms,working_set_bytes," +
+                "reply_ms,total_ms,cpu_total_ms,working_set_bytes," +
                 "peak_working_set_bytes,disk_queue");
             if (storeRoot != null && OperatingSystem.IsWindows()) OpenCounter(Path.GetPathRoot(storeRoot)?.TrimEnd('\\'));
         }
